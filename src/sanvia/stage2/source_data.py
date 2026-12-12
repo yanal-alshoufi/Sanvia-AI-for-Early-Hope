@@ -27,6 +27,7 @@ class SourceDataset(Dataset):
         self.root, self.size, self.pre, self.cache = root, size, pre, cache
         self.aug = PairedAugmenter(aug) if split == "train" and aug["enabled"] else None
         self.split = split
+        self.verified_files = {}
 
     def __len__(self):
         return len(self.rows)
@@ -40,7 +41,12 @@ class SourceDataset(Dataset):
         tensors = []
         for i in positions:
             info = self.index[row["views"][i]]
-            tensors.append(preprocess(local_path(self.root, info["image_path"]), info["sha256"], self.size, self.pre, self.cache))
+            path = local_path(self.root, info["image_path"])
+            stat = path.stat()
+            signature = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            verified = self.verified_files.get(path) == signature
+            tensors.append(preprocess(path, info["sha256"], self.size, self.pre, self.cache, audited=verified))
+            self.verified_files[path] = signature
         if self.aug:
             state = random.getstate()
             try:
@@ -55,7 +61,12 @@ class SourceDataset(Dataset):
         for i, tensor in zip(positions, tensors):
             mask[i] = True
             views[i] = imagenet_normalize(replicate_channels(tensor), self.pre["imagenet_mean"], self.pre["imagenet_std"])
-        item = dict(images=views, view_mask=mask, sample_id=row["sample_id"])
+        item = dict(
+            images=views,
+            view_mask=mask,
+            sample_id=row["sample_id"],
+            projections=[self.index[v]["view_position"] if v else "PAD" for v in row["views"]],
+        )
         for k, t in self.tasks.items():
             values = row["tasks"][k]
             for out, field in [(k, "y"), (k + "_mask", "mask")]:

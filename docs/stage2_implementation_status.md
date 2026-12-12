@@ -10,17 +10,42 @@ Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Devel
 | 4. Controlled target benchmark | Restore exact target architecture, transforms, losses and split. Transfer only verified backbone weights. Run and compare paired baselines for each seed, test validation-only metrics, selection and handoff reload. | Implemented. Six-arm smoke and portable reload passed. |
 | 5. Operations and delivery | Exercise CLI and notebook, separate modes and tracking, validate reports, run all existing and new tests, scan changes for secrets, document real-data acceptance. | Verified locally, including notebook execution, tracking readback and CLI re-entry. Hosted Colab and real-data acceptance remain open. |
 
-## Inspection and decisions
+## Raster integration and validation
+
+**Private acceptance is pending.** The implementation extends `6a2c951` at branch tip `7d79482`. Only README changes separated those revisions. The checkout had no Colab mount. Drive discovery returned a Stage 1 output folder but did not expose the required full snapshot or external image releases. The original selected backbones, metrics, counts and split remain acceptance assertions until section 4 verifies the private artifacts. No real training, real selection or research handoff has been performed here.
+
+### Checks on public release metadata
+
+The CMMD reader was exercised against TCIA's public revised clinical, NBIA digest and TOMPEI workbooks. It found 1,872 original clinical records, 1,775 distinct patient, study and series groups, 949 counts of two images and 826 of four. The pathology comparison found 30 patients with bilateral disagreement and three clinical sides absent from the TOMPEI breast keys. TOMPEI's second worksheet contained 2,601 diagnoses and 2,450 BI-RADS values. These aggregate checks establish the workbook schemas only. They provide no image correspondence. The public [CMMD usage notes](https://www.cancerimagingarchive.net/collection/cmmd/) report matching pixels with unresolved ownership. Both groups remain quarantined. No alias is inferred.
+
+### Local software checks
+
+| Check | Observed outcome |
+|---|---|
+| Starting regression suite | 103 passed before changes |
+| Stage 1 and Stage 2 tests on the integrated code | 120 passed with seven third-party deprecation warnings, no failures or skips |
+| Ruff lint, format and Python compile checks | Passed for src, tests and scripts |
+| Notebook schema and execution | 40 cells validated. All 20 code cells executed in a local Jupyter kernel in SMOKE mode |
+| CLI and smoke artifacts | CLI reopened the notebook benchmark. Six target summaries, four source exports and no research handoff. All six initial encoders passed independent checksum verification and reload |
+| Raster fixtures | Separate synthetic JPEG/PNG run covered both strategies and target arms, shared manifests, CPU re-entry and masking. Failure cases covered absent correspondence, altered file contents, UID ambiguity, conflicting metadata, missing PNGs and decoded collisions across file encodings |
+| Official test isolation | The synthetic target audit yielded hashes for all 120 eligible PNGs with every official test file removed |
+| CPU toolchain | Python 3.12.14, torch 2.8.0+cpu, torchvision 0.23.0+cpu, pandas 2.2.3, openpyxl 3.1.5, xlrd 2.0.1 |
+
+### Remaining acceptance steps
+
+1. Run the [Colab audit and review checklist](stage2.md#colab-audit-before-training) on the actual shortcut, Stage 1 output tree and VinDr image root. Verify UID relationships, all three inventories, split integrity, exclusions, task coverage and the original historical evidence. Preserve the private reports.
+2. A CMMD PNG basename requires a documented image-to-breast match for supervision. Without reviewed correspondence the primary workflow must stop even if patient counts all match. Resolve blockers using original evidence, increment the release version and repeat AUDIT. Never relabel from filenames.
+3. Accept the exact review ID only after examining the reports. Run PILOT on the intended GPU, assess memory, throughput, recovery and per-source exposure. The fixed full budget is unchanged. Review any proposed quota change as a separate protocol.
+4. Run both FULL strategies, the matched baseline and controlled validation. Verify the pre-target handoff, separate fine-tuned exports and local tracking. No Stage 3 architecture is included.
+
+
+## Original implementation and historical checks
 
 The Stage 1 notebook is under `notebooks/`. The repository contains six torchvision specifications, a feature-backbone wrapper, paired-view fusion with an optional age branch, train-only fitted preprocessing, a two-phase Trainer and validation-only guarded selection. The runner writes per-run YAML, checkpoint dictionaries, summaries and predictions. The benchmark writes selection, lineage and reproducibility reports. Dataset, split and fitted preprocessing artifacts normally live in the configured private output directory. The Stage 1 preparation path audits the complete image collection. Stage 2 must consume saved artifacts without invoking that path on real target data. Historical run paths may point to another machine.
 
 MLflow uses SQLite and a local artifact store. DVC tracks explicitly staged small files. Keep Stage 2 outputs in a distinct directory and use one writer at a time. Smoke and pilot results do not qualify for research selection.
 
-## Outstanding inputs and issues
-
-No private Stage 1 output directory, licensed source collections, or VinDr PNG root accompanied the specification. Real counts, generalization results and a research handoff require those inputs. The specification flags a possible credential in historical notebook copies. The checked-out notebook scan found no recognizable GitHub token. Revoke any credential that was ever embedded, remove it from shared copies and use Colab Secrets or environment-based authentication. Do not copy credential-bearing cells into new notebooks.
-
-## Verification log
+## Verification log before raster integration
 
 The results below distinguish software verification from the outstanding real-data acceptance run.
 
@@ -76,14 +101,3 @@ Implementation revision `a8a03881f280badd4d447483938942d27548e6b7` is on the Git
 | Changed-file inventory, YAML parsing, notebook JSON validation, import and credential-pattern checks | Passed for the 33 changed paths. No datasets, checkpoints, prediction records or credentials were included in the branch. |
 
 The final fixture suite checks that accumulated weighted gradients equal a single effective batch under uneven masks. It also checks separate film/digital release bindings, high-bit-depth TIFF input, derivative exclusion, incorrect laterality and missing native columns. The runtime versions used for the local notebook were Python 3.12.14, PyTorch 2.7.1 CPU, torchvision 0.22.1 CPU, pydicom 3.0.2, MLflow 3.18.0 and DVC 3.67.1.
-
-## Next real-data acceptance steps
-
-1. Mount the original private Stage 1 report, split, manifest, fitted preprocessing and checkpoint tree and the corresponding eligible VinDr PNGs. Run `sanvia-stage2 plan --config /private/stage2.yaml` to verify the selected pair, fingerprints and historical run records.
-2. Set source roots, authorized annotation paths and observed release versions. Run `sanvia-stage2 audit --config /private/stage2.yaml`. Review raw vocabularies, excluded cases, multi-lesion aggregation, grouping, conflicting split assignments, linked derivatives and duplicate candidates. Verify source schemas with the local releases. Configure optional BCDR subsets individually only after this review.
-3. Run a named pilot on the intended GPU. Verify compressed DICOM decoders, storage, memory, convergence, throughput, preemption and single-writer Drive tracking. Confirm permissions for any retained patient-level tables and plots.
-4. Freeze the protocol and run `sanvia-stage2 run-all --config /private/stage2.yaml` in full mode. Review all matched seeds, validation safeguards, source/target lineage, research registry readback and independent handoff reload. The published branch contains no actual clinical results or selected research weights.
-
-See [protocol, configurations, commands and handoff loading](stage2.md) for the Colab cells, complete private YAML template and output layout.
-
-The notebook's first synthetic execution completed all 26 code cells with zero cell errors, including its 99-test preflight. A local registry test exposed that MLflow 3.18 uses an exported PyTorch graph by default and requires an input example. Registration now provides a synthetic array at the recorded resolution. A second registration and alias readback succeeded with a real torchvision encoder. No private images entered this test. The final acceptance run also covers newly added release-binding and weighted gradient-accumulation checks.

@@ -16,12 +16,13 @@ from filelock import FileLock
 
 from sanvia.mlops.git_metadata import get_git_metadata
 from sanvia.models.backbone_factory import get_backbone_spec, weights_metadata
-from sanvia.stage2.adapters import ADAPTERS
+from sanvia.stage2.adapters import ADAPTERS, adapter_for
 from sanvia.stage2.audit import audit_sources
 from sanvia.stage2.comparison import compare, handoff
 from sanvia.stage2.preprocessing import pixels, preprocess
+from sanvia.stage2.raster import Raster
 from sanvia.stage2.source_training import train_source
-from sanvia.stage2.stage1_artifacts import read_snapshot, require
+from sanvia.stage2.stage1_artifacts import read_snapshot, require, verify_reference
 from sanvia.stage2.target import train_target
 from sanvia.stage2.tracking import register_handoff, stage_dvc, tracked
 from sanvia.utils.config import config_hash, deep_update
@@ -33,9 +34,18 @@ LOG = logging.getLogger(__name__)
 
 def configuration(repo: Path, overrides: dict | None = None) -> dict:
     base = yaml.safe_load((repo / "configs/stage2/default.yaml").read_text())
+    for name, source in (overrides or {}).get("sources", {}).items():
+        if "annotations" in source and "layout" not in source and name in base["sources"]:
+            # Preserve original private DICOM override files.
+            base["sources"][name].update(layout="dicom")
     cfg = deep_update(base, overrides or {})
+    cfg["mode"] = cfg["mode"].lower()
+    require(cfg["mode"] != "smoke" or cfg.get("synthetic"), "Use smoke-test for synthetic smoke mode")
+    if cfg["mode"] == "pilot":
+        cfg["source_training"].update(warmup_updates=1, train_updates=2, quotas={}, eval_every=3)
+        cfg["seeds"] = cfg["seeds"][:1]
     require(
-        cfg["mode"] in {"smoke", "pilot", "full"} and (cfg["mode"] == "smoke" or cfg["pretrained"] is True),
+        cfg["mode"] in {"audit", "smoke", "pilot", "full"} and (cfg["mode"] == "smoke" or cfg["pretrained"] is True),
         "Real experiments require ImageNet initialization",
     )
     names = cfg["enabled_sources"]
@@ -98,13 +108,26 @@ class Benchmark:
         self.base.mkdir(parents=True, exist_ok=True)
         self.lock = FileLock(output / ".stage2-writer.lock", timeout=0)
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() and not cfg.get("synthetic") else "cpu"))
+        if self.mode == "audit":
+            self.device = torch.device("cpu")
+        require(
+            self.device.type != "cuda" or torch.cuda.is_available(),
+            "No CUDA device available. Use a GPU runtime or AUDIT on CPU.",
+        )
+        self.verified_stage1 = {}
+        self.development = {} if self.mode == "audit" else None
         if cfg.get("synthetic"):
             from sanvia.stage2.synthetic import smoke_inputs
 
             with self.lock:
                 self.snapshot = smoke_inputs(self.base / "synthetic-fixture", self.repo, cfg)
         else:
-            self.snapshot = read_snapshot(Path(cfg["stage1_output"]), Path(cfg["vindr_images"]), cfg["pair_override"])
+            self.snapshot = read_snapshot(
+                Path(cfg["stage1_output"]), Path(cfg["vindr_images"]), cfg["pair_override"], self.development
+            )
+            if cfg.get("stage1_reference") and not cfg["pair_override"]:
+                reference = yaml.safe_load((self.repo / "configs/stage2" / cfg["stage1_reference"]).read_text())
+                self.verified_stage1 = verify_reference(self.snapshot, Path(cfg["stage1_output"]), reference)
         self.registry = yaml.safe_load((self.repo / "configs/stage2/tasks.yaml").read_text())
         self.git = get_git_metadata(self.repo)
         self.git.pop("remote", None)
@@ -123,6 +146,8 @@ class Benchmark:
                     "pandas",
                     "scikit-learn",
                     "pydicom",
+                    "openpyxl",
+                    "xlrd",
                     "Pillow",
                     "mlflow",
                     "dvc",
@@ -158,13 +183,28 @@ class Benchmark:
                 f"Insufficient free space in {path}: {free / 2**30:.2f} GiB available",
             )
 
-        self.audit_dir = self.out / "audit"
+        # CPU audit and GPU training share assignments regardless of runtime or arm.
+        policy = dict(
+            code=self.code,
+            registry=self.registry,
+            sources=cfg["sources"],
+            order=cfg["enabled_sources"],
+            seed=cfg["split_seed"],
+            fraction=cfg["validation_fraction"],
+            target=self.snapshot.data.dataset_manifest_hash,
+        )
+        self.audit_dir = self.out / "audit" if cfg.get("synthetic") else output / "audits" / config_hash(policy, 24)
+        self.audit_id = None
         self.data = None
 
     def provenance(self):
         return dict(
             config=self.cfg,
             stage1_baselines=self.snapshot.baselines,
+            verified_stage1=self.verified_stage1,
+            audit_directory=self.audit_dir,
+            audit_id=self.audit_id,
+            target_configuration=self.snapshot.config,
             selected=self.snapshot.selected,
             git=self.git,
             code=self.code,
@@ -184,10 +224,18 @@ class Benchmark:
         )
 
     def _prepare(self):
+        if self.data is not None:
+            for name, record in self.data.items():
+                adapter = adapter_for(name, self.cfg["sources"][name])
+                require(
+                    record["annotation_hashes"] == [sha256_file(adapter.annotation_path(e)) for e in adapter.annotations],
+                    "Source annotations changed during this session. Restart and audit a new version.",
+                )
+            return self.data
         if not self.cfg.get("synthetic") and "CBIS-DDSM" in self.cfg["enabled_sources"]:
             entries = self.cfg["sources"]["CBIS-DDSM"]["annotations"]
             require(
-                {entry.get("official_split") for entry in entries} == {"train", "test"},
+                {entry["official_split"] for entry in entries if "official_split" in entry} == {"train", "test"},
                 "Configure the official CBIS training and test case descriptions before auditing",
             )
         marker = self.audit_dir / "accepted.json"
@@ -207,21 +255,30 @@ class Benchmark:
                     "Prepared manifest changed. Restore the audited snapshot.",
                 )
                 record["fingerprint"] = fingerprint
-                adapter = ADAPTERS[s](self.cfg["sources"][s])
+                adapter = adapter_for(s, self.cfg["sources"][s])
                 require(
                     record["annotation_hashes"] == [sha256_file(adapter.annotation_path(e)) for e in adapter.annotations],
                     "Source annotations changed. Configure a new source version and audit.",
                 )
-                for entry in record["images"].values():
+                if isinstance(adapter, Raster):
+                    adapter.discover()
                     require(
-                        sha256_file(adapter.root / entry["image_path"]) == entry["sha256"],
-                        f"Source image changed since audit: {entry['image_path']}",
+                        config_hash(sorted(adapter.files), 64) == record["discovery_hash"],
+                        f"{s} file list changed. Bump its version and audit.",
+                    )
+                for entry in record["file_inventory"].values():
+                    require(
+                        sha256_file(adapter.root / entry["path"]) == entry["sha256"],
+                        f"Source image changed since audit: {entry['path']}",
                     )
                 data[s] = record
             self.data = data
         else:
-            self.data = audit_sources(self.cfg, self.registry, self.audit_dir, self.snapshot.png_hashes)
+            require(self.mode in {"audit", "smoke"}, "A new source snapshot requires mode AUDIT. Run audit on CPU first.")
+            self.data = audit_sources(self.cfg, self.registry, self.audit_dir, self.snapshot.png_hashes, self.development)
             save_json({s: d["fingerprint"] for s, d in self.data.items()}, marker)
+        self.audit_id = config_hash(dict(directory=self.audit_dir.name, manifest=load_json(marker)), 64)
+        save_json(dict(audit_id=self.audit_id, budget=self.budget_review()), self.out / "review.json")
         save_json(self.provenance(), self.out / "reproducibility_report.json")
         if self.cfg["dvc"] and not (self.out / "dvc_status.json").exists():
             stage_dvc(self.repo, self.out, {"stage2_manifest_hashes.json": marker})
@@ -247,6 +304,28 @@ class Benchmark:
                 fig.savefig(dest)
                 plt.close(fig)
         return self.data
+
+    def budget_review(self):
+        rows = []
+        for name in self.snapshot.selected:
+            t = self.settings(name)
+            batch = t["batch_size"] * t["accumulation"]
+            for source, dataset in self.data.items():
+                n = sum(s["eligible"] and s["split"] == "train" for s in dataset["samples"])
+                updates = t["quotas"].get(source, t["train_updates"])
+                rows.append(
+                    dict(
+                        backbone=name,
+                        source=source,
+                        available=n,
+                        trainable_updates=updates,
+                        effective_batch=batch,
+                        warmup_passes=t["warmup_updates"] * batch / n,
+                        trainable_passes=updates * batch / n,
+                        updates_per_pass=(n + batch - 1) // batch,
+                    )
+                )
+        return rows
 
     def plan(self):
         return [
@@ -369,9 +448,20 @@ class Benchmark:
 
     def execute(self, action: str, resume=True):
         with self.lock:
+            if action not in {"audit", "prepare"}:
+                require(self.mode != "audit", "AUDIT does not run training or selection")
+                if self.mode in {"pilot", "full"}:
+                    require(
+                        self.cfg.get("accepted_audit") and (self.audit_dir / "accepted.json").is_file(),
+                        "Run AUDIT first and set accepted_audit to the reviewed audit_id from review.json",
+                    )
             self._prepare()
             if action in {"audit", "prepare"}:
                 return self.audit_dir
+            if self.mode in {"pilot", "full"}:
+                require(
+                    self.cfg["accepted_audit"] == self.audit_id, "Audit identity changed. Review the new audit before training."
+                )
             require(
                 action
                 in {
@@ -393,7 +483,19 @@ class Benchmark:
             ):
                 from sanvia.stage2.preflight import preflight
 
+                require(self.device.type == "cuda" and torch.cuda.is_available(), "Select a GPU runtime for PILOT or FULL")
+                free = torch.cuda.mem_get_info(self.device)[0] / 2**30
+                require(
+                    free >= self.cfg["minimum_gpu_free_gib"],
+                    f"Only {free:.2f} GiB GPU memory free. Release memory or use a larger GPU.",
+                )
                 preflight(self.repo, self.out, self.code)
+                if self.mode == "pilot":
+                    require(action in {"run-all", "train-sequential", "train-multi-dataset"}, "PILOT is source-only")
+                    if action == "run-all":
+                        for arm in self.cfg["strategies"]:
+                            self._experiments("train-" + arm, resume)
+                        return self.out
             rows = self._experiments(action, resume)
             if action in {"evaluate", "compare", "run-all", "export"}:
                 if set(self.cfg["strategies"]) != {"sequential", "multi-dataset"}:

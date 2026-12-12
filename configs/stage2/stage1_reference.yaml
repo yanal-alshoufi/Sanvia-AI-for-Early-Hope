@@ -1,0 +1,18 @@
+# Acceptance assertions supplied for the original run. Never used to populate results.
+split_id: split-d2d42a3c7075
+seed: 42
+studies: {train: 3200, validation: 800, official_test: 1000}
+samples: {train: 6399, validation: 1599, official_test: 2000}
+runs:
+  EfficientNetV2-S:
+    run_id: EfficientNetV2-S-20261125T193158Z-d9169b
+    input_size: 384
+    birads: 0.476646
+    density: 0.631340
+    score: 0.553993
+  ResNet50:
+    run_id: ResNet50-20261125T180617Z-f71de3
+    input_size: 224
+    birads: 0.409033
+    density: 0.651141
+    score: 0.530087

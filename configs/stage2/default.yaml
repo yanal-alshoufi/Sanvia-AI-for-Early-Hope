@@ -1,4 +1,7 @@
-mode: full
+mode: audit
+accepted_audit: null
+minimum_gpu_free_gib: 2
+stage1_reference: stage1_reference.yaml
 name: primary
 stage1_output: /content/drive/MyDrive/VnDir_Mammo/sanvia_outputs
 vindr_images: /content/drive/MyDrive/VnDir_Mammo/images/images_png
@@ -14,18 +17,39 @@ validation_fraction: 0.2
 cache: null
 sources:
   CBIS-DDSM:
-    root: /content/drive/MyDrive/SANVIA_Datasets/CBIS-DDSM
-    version: null
-    annotations: []   # Each entry has path and official_split (train or test)
+    root: /content/drive/MyDrive/Sanvia_Domain_Adabtion_Datasets/CBIS-DDSM Breast Cancer Image Dataset
+    version: cbis-jpeg-v1
+    layout: jpeg
+    image_dir: jpeg
+    annotations:
+      - {path: csv/calc_case_description_train_set.csv, official_split: train, finding: calcification}
+      - {path: csv/calc_case_description_test_set.csv, official_split: test, finding: calcification}
+      - {path: csv/mass_case_description_train_set.csv, official_split: train, finding: mass}
+      - {path: csv/mass_case_description_test_set.csv, official_split: test, finding: mass}
+      - {path: csv/dicom_info.csv, role: dicom_info}
+      - {path: csv/meta.csv, role: meta}
     pathology_aggregation: unanimous
   CMMD:
-    root: /content/drive/MyDrive/SANVIA_Datasets/CMMD
-    version: null
-    annotations: []   # Path to the TCIA clinical workbook
+    root: /content/drive/MyDrive/Sanvia_Domain_Adabtion_Datasets/CMMD Mammography PNG Images
+    metadata_root: /content/drive/MyDrive/Sanvia_Domain_Adabtion_Datasets/CMMD Mammogram PNG Clinical Classification
+    version: cmmd-png-v1
+    layout: png
+    image_dir: cmmd_png
+    annotations:
+      - {path: description.csv, role: description}
+      - {path: CMMD_clinicaldata_revision.xlsx, role: clinical}
+      - {path: The-Chinese-Mammography-Database-nbia-digest.xlsx, role: digest}
+      - {path: TOMPEI-CMMD_clinical_data_v01_20250121.xlsx, role: tompei}
+    correspondence: null
+    aliases: null
   INbreast:
-    root: /content/drive/MyDrive/SANVIA_Datasets/INbreast
-    version: null
-    annotations: []   # Path to the authorized INbreast.csv
+    root: /content/drive/MyDrive/Sanvia_Domain_Adabtion_Datasets/INbreast PNG Dataset
+    version: inbreast-png-v1
+    layout: png
+    image_dir: Inbreast_png
+    annotations:
+      - {path: INbreast.xls, role: workbook}
+      - {path: INbreast_patient_crosswalk.csv, role: crosswalk}
   BCDR-FM:
     root: /content/drive/MyDrive/SANVIA_Datasets/BCDR-FM
     version: null

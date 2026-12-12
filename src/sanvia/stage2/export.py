@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import asdict
 from pathlib import Path
 
@@ -39,3 +40,18 @@ def load_export(path: Path, spec: BackboneSpec | None = None, backbone=None):
         require(k in state and state[k].shape == v.shape and state[k].dtype == v.dtype, f"Incompatible backbone tensor {k}")
     model.load_state_dict(state, strict=True)
     return model
+
+
+def verify_initialization(backbone, identity, folder):
+    """Pin a common digest for the freshly constructed ImageNet encoder across arms."""
+    digest = hashlib.sha256()
+    for key, tensor in sorted(backbone.state_dict().items()):
+        digest.update(key.encode())
+        digest.update(tensor.detach().contiguous().cpu().numpy().tobytes())
+    record = dict(weights=identity["weights_identifier"], tensor_sha256=digest.hexdigest())
+    path = folder / "imagenet_initialization.json"
+    if path.exists():
+        require(load_json(path) == record, "ImageNet initialization differs across arms or restarts")
+    else:
+        save_json(record, path)
+    return record

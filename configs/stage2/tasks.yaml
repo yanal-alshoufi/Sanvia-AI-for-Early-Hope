@@ -30,6 +30,24 @@ CMMD:
     mapping: {Benign: benign, Malignant: malignant}
     loss: ce
     weight: 1.0
+  tompei_birads:
+    enabled: false
+    provenance: TOMPEI-CMMD imaging diagnosis sheet
+    scope: breast
+    field: tompei_birads
+    classes: ['1','2','3','4','5']
+    mapping: {'1': '1','2': '2','3': '3','4': '4','5': '5'}
+    loss: ce
+    weight: 1.0
+  tompei_density:
+    enabled: false
+    provenance: TOMPEI-CMMD imaging diagnosis sheet
+    scope: breast
+    field: tompei_density
+    classes: [fatty, scattered, heterogeneous dense, extremely dense]
+    mapping: {fatty: fatty, scattered: scattered, heterogeneous dense: heterogeneous dense, extremely dense: extremely dense}
+    loss: ce
+    weight: 1.0
 INbreast:
   birads:
     scope: image

@@ -47,3 +47,11 @@ __pycache__/
 *.tiff
 SANVIA_Stage2_Outputs/
 SANVIA_Datasets/
+
+Sanvia_Domain_Adabtion_Datasets/
+*.xlsx
+*.xls
+*.csv
+*.npz
+**/audit/
+*.private.yaml

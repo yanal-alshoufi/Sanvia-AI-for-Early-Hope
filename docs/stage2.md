@@ -12,7 +12,7 @@ Starting external training from ImageNet isolates external supervision. Starting
 
 ## Installation and first run
 
-Run these commands from a checkout of the feature branch, using Python 3.10 or newer and compatible PyTorch/torchvision wheels. CPU verification used Python 3.12 and PyTorch 2.7.1 CPU.
+Run these commands from a checkout of the feature branch, using Python 3.10 or newer and compatible PyTorch/torchvision wheels. CPU verification used Python 3.12 and PyTorch 2.8.0 CPU.
 
 ```bash
 git clone --branch stage2-domain-adaptation https://github.com/yanal-alshoufi/Sanvia-AI-for-Early-Hope.git
@@ -26,80 +26,125 @@ OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 sanvia-stage2 smoke-test --output /tmp/sanvi
 
 For GPU execution, install the PyTorch and torchvision build appropriate for your CUDA runtime. The smoke command generates small synthetic DICOM and PNG collections in its output directory. Its designated fixture backbones, random initialization, small resolution and recorded scores are for software verification only. The notebook and CLI share the same research runner.
 
-In Colab, open `notebooks/Sanvia_Stage2_Domain_Adaptation.ipynb` from the feature branch, enable a GPU for real data, run the Drive setup and confirm `REPO_DIR`. In section 3 set `MODE`, `OUTPUT_DIR`, `STAGE1_OUTPUT_DIR`, `VINDR_IMAGES`, `DATASET_ROOTS`, `ENABLED_SOURCES`, `SELECTED_STRATEGIES`, `PRETRAINED`, `SEEDS`, `RESUME` and a private YAML `OVERRIDES` mapping. Run the remaining cells in order. Full mode reads the Stage 1 selection and uses pretrained weights. Pilot mode uses authorized real inputs and a separately configured small source budget, and never produces a research handoff. Keep notebook outputs containing medical images or validation records private. The notebook makes no Git commits or pushes.
+## Colab audit before training
 
-## Private inputs
+Open [the Stage 2 notebook](../notebooks/Sanvia_Stage2_Domain_Adaptation.ipynb) from `stage2-domain-adaptation` in a CPU runtime. Run sections 1–8. Leave `MODE="AUDIT"`, `START_TRAINING=False` and `ACCEPTED_AUDIT=None`. The normal Drive mount follows the existing shortcut. Keep reports, image correspondence, aliases and notebook outputs private. No second account mount or dataset download is needed.
 
-The original Stage 1 output tree must contain the following files. Copy the original artifacts intact. Updating a path in the saved YAML changes its hash. Use the separate Stage 2 `vindr_images` setting to relocate the authorized PNG directory.
+Section 1 uses a clean feature checkout, fast-forwards it if possible and never resets edits. If another branch has uncommitted work, keep it intact and set `SANVIA_STAGE2_REPO` to a separate clean checkout. Confirm the printed revision. Section 2 installs the editable package, including readers for XLS and XLSX plus test-only xlwt for preflight. Section 3 exposes the paths and an optional private YAML override. Defaults are relative to `/content/drive/MyDrive`.
 
-```text
-reports/{resolved_config.yaml,selection_decision.json,reproducibility_report.json}
-manifests/{png_image_manifest.csv,dataset_manifest.json}
-splits/{train_studies.csv,validation_studies.csv,official_test_studies.csv,final_sample_manifest.csv,split_summary.json,age_report.json}
-preprocessing/fitted_preprocessing.json
-checkpoints/<backbone>/<original-run-id>/{resolved_config.yaml,run_summary.json}
+| Input | Location |
+|---|---|
+| Checkout | `SANVIA` |
+| Stage 1 reports, manifests, splits, preprocessing and checkpoints | `VnDir_Mammo/sanvia_outputs` |
+| VinDr images | `VnDir_Mammo/images/images_png` |
+| Shared source shortcut | `Sanvia_Domain_Adabtion_Datasets` |
+| Private outputs | `SANVIA_Stage2_Outputs` |
+
+With the current branch checked out, the equivalent Colab cells are
+
+```python
+from google.colab import drive
+drive.mount("/content/drive")
+%cd /content/drive/MyDrive/SANVIA
+!git branch --show-current
+!git rev-parse HEAD
+%pip install -q -e ".[stage2,dev]"
 ```
 
-When available, keep the selected runs' `best.pt` and `validation_predictions.csv`. Use only trusted checkpoint files from your own Stage 1 run. Stage 2 checks study assignments and sample checksums, uses original image identifiers and relative paths, and verifies the bytes of eligible train/validation images. Official-test identifiers and existing manifest hashes are used only for integrity checks. No official-test loader is constructed. Acquire VinDr through the authorized PhysioNet access process. [VinDr-Mammo v1.0.0](https://physionet.org/content/vindr-mammo/1.0.0/)
+```python
+import subprocess, sys
+subprocess.run([sys.executable, "-m", "sanvia.stage2.cli", "audit", "--device", "cpu"], check=True)
+```
 
-### External sources
+A nonzero exit is expected if CMMD has no independently verified image-to-side file. Inspect the printed private audit directory even after failure. The notebook catches this error to display the reports. Allow time for all linked full source images and eligible target PNGs to be read. Keep Drive mounted and use a single writer.
 
-- **CBIS-DDSM.** Obtain the full mammogram DICOM series and the four mass/calcification train/test case-description CSVs through TCIA, following the collection's download and attribution terms. Supply a common root with the original paths, or DICOMs with series UIDs matching the parent directory in the official full-image reference. The adapter distinguishes the full-image, crop and ROI-mask columns. Both density column spellings occur in the official metadata. The underlying case-description patient ID groups mass, calcification, views and both sides across official partitions. Multiple lesion rows for one image produce a single image, with lesion and raw annotation tables. Mixed pathology is masked by default. Optional `any_malignant` defines an **image-level** target for the annotated lesions on that projection. Positive-only finding supervision can learn a trivial all-positive predictor and has no validated specificity. Its recall is descriptive and excluded from checkpoint selection. [TCIA CBIS-DDSM](https://www.cancerimagingarchive.net/collection/cbis-ddsm/)
-- **CMMD.** Obtain the released DICOM collection and revised clinical workbook from TCIA. The clinical join uses `ID1`, `LeftRight` and `classification`. Only a matching side receives diagnosis. Two examinations for the same diagnosed side require additional verified linkage. Unmatched DICOM sides retain missing pathology. A clinical row without a matching side blocks training. [TCIA CMMD](https://www.cancerimagingarchive.net/collection/cmmd/)
-- **INbreast.** Request licensed access from the dataset custodians. Point the adapter at the distributed annotation table and DICOM root. Verify `File Name`, `Laterality`, `View`, `Bi-Rads` and `ACR` on your authorized copy. DICOM patient/study UIDs group projections; the numeric filename prefix links image annotations. Native 0, 6 and category 4 subdivisions have distinct logits. Unknown categories require an explicit task mapping. The original publication identifies the dataset and custodian context. [INbreast publication](https://pubmed.ncbi.nlm.nih.gov/22078258/)
-- **BCDR-FM and BCDR-DM.** Apply to the official repository and obtain permission for each subset and intended use. Both sources are disabled by default. Supply a separate version, `schema_reference`, task definitions and column bindings for each authorized release. The configurable tabular adapter requires verified patient, study, image, laterality, view, file path and image-role columns. Use `annotations[].columns` to map canonical field names to native headers, and `vocabulary` for explicit side, role, view and split translations. The only accepted primary role is `full`; `mask` and `crop` are excluded. Bind each task's raw label field explicitly. No native BCDR release schema was available for verification here. [BCDR access portal](https://bcdr.ceta-ciemat.es/)
+### Original target evidence
 
-Preserve original identifiers and authorized files under separate source roots. Do not copy images or restricted metadata into Git. The unit of grouping is the verified examination and side. If a release lacks a usable patient UID, study UID or view, resolve the release-specific identity using authorized documentation before using it. The adapters stop on ambiguous joins or multiple distinct projections in a single view slot. De-identification prevents a claim of patient disjointness across collections.
+The reader verifies `reports/{resolved_config.yaml,selection_decision.json,reproducibility_report.json}`, `manifests/{png_image_manifest.csv,dataset_manifest.json}`, all three study CSVs, `split_summary.json`, `age_report.json`, `final_sample_manifest.csv`, `preprocessing/fitted_preprocessing.json` and each selected run's resolved configuration, summary, predictions and trusted best checkpoint. Preserve the original paths inside saved artifacts. Use the separate image root for relocation.
 
-## Configuring a real experiment
+[stage1_reference.yaml](../configs/stage2/stage1_reference.yaml) contains acceptance assertions supplied for the historical snapshot. Actual metrics, run IDs and input sizes come from the validated artifacts. The reader checks both task scores and their mean to six decimal places. It recomputes the study split identity and counts the original files. Expect split `split-d2d42a3c7075`, seed 42, 3,200 / 800 / 1,000 studies and 6,399 / 1,599 / 2,000 samples in train / validation / official test order. Official test IDs and existing hashes are for integrity only. No official test images are read or loaded. Do not edit the reference to clear a disagreement. Restore the matching snapshot. Use only trusted historical checkpoints. [VinDr-Mammo access](https://physionet.org/content/vindr-mammo/1.0.0/)
 
-`configs/stage2/default.yaml` contains the editable settings and `configs/stage2/tasks.yaml` defines the primary tasks. A private YAML override merges recursively. The following is a template. Replace each angle-bracket value with an authorized path or verified release identifier.
+### Source linkage and review
+
+Use [default.yaml](../configs/stage2/default.yaml) for exact names. Paths under `annotations` are relative to each root or the CMMD metadata root. Explicit `layout: dicom` plus original annotations retains the earlier DICOM readers. Legacy CLI overrides supplying annotations without a layout select those readers. Disable any raster-only options when using an original release. BCDR-FM and BCDR-DM remain disabled.
+
+**CBIS-DDSM.** Inspect all four case tables (calc train/test 1,546/326 and mass train/test 1,318/378), dicom_info (10,237 × 38) and meta (6,775 × 9). The adapter resolves a case reference against distinct full-image directory and SeriesInstanceUID indexes. It requires one candidate in their union and verifies that the specific JPEG exists. Inspect `uid_relationships`, `case_uid_matches`, per-row reference, directory, series and available meta UID counts. Crop and ROI descriptions never enter the full-image index. The adapter checks available patient, partition, side and view evidence and retains lesion rows and both density spellings. Mixed pathology is masked by default. Positive-only findings have no inferred negatives. An official test patient cannot enter development. A patient in both official partitions is quarantined in full. [TCIA collection](https://www.cancerimagingarchive.net/collection/cbis-ddsm/)
+
+**CMMD.** Check the 5,202 description rows, 1,872 clinical rows, 1,775 unique patients/studies/series and NBIA histogram (949 two-image and 826 four-image patients). The description filename prefix must match ID and the remaining basename must resolve uniquely under `cmmd_png/<ID>`. The class directory, reported side, diagnosis, number of files and numerical filenames provide no image-level supervision. The clinical table is indexed by original patient and side. Verify 30 discordant bilateral patients and the three inconsistent side keys affecting six PNGs. Those side conflicts stay quarantined. TOMPEI has 2,601 breast records and 2,450 BI-RADS entries on the imaging diagnosis worksheet. Its classifications (including Normal and Invisible), density, BI-RADS, notes and exclusion information stay separate from original pathology. The diagnosis table is retained privately. Exclusions are withheld. The optional TOMPEI tasks are disabled by default.
+
+**Required CMMD evidence for training.** Supply an independently reviewed private CSV using `CMMD_CORRESPONDENCE` in section 3 or `sources.CMMD.correspondence` in YAML. Relative paths resolve under the clinical metadata root. Its header is
+
+```csv
+patient_id,file,sha256,laterality,view,evidence,study_uid,series_uid,sop_uid
+```
+
+Use the original ID, PNG basename, lowercase SHA-256 of the exact file, verified L/R, CC/MLO or an empty view and a nonempty reference to a verified conversion record or an independently established image match. The last three UID columns are optional. Supplied study/series values must agree with NBIA, and SOPs must be unique. The audit can verify bytes, consistency and uniqueness. A reviewer must verify the evidence itself. Never create the mapping from description labels, image sequence, study identity or counts. The first audit's `file_integrity.csv` provides hashes for review. Omit unresolved images. With no verified sides the primary experiment stops. Corrected mappings require a new source version. A verified side with unknown view remains one image.
+
+The two pixel-collision groups in [TCIA usage notes](https://www.cancerimagingarchive.net/collection/cmmd/) are audited and conservatively quarantined as entire groups regardless of PNG recompression. Pixel matches alone do not establish aliases. Supply documented aliases only via a separate private CSV `patient_id,canonical_id,evidence` and set `CMMD_ALIASES` or `sources.CMMD.aliases`. Use a canonical ID in the digest and flatten all chains. Aliases share partitions while retaining the original patient, study and side for clinical joins. To enable separately identifiable [TOMPEI](https://www.cancerimagingarchive.net/analysis-result/tompei-cmmd/) tasks for both strategies, use a new experiment name and re-audit with, for example,
 
 ```yaml
-mode: full
-output: /private/SANVIA_Stage2_Outputs
-stage1_output: /private/VinDr/sanvia_outputs
-vindr_images: /private/VinDr/images/images_png
-seeds: [42, 123, 2026]
-cache: /private/fast-local-cache
+name: additional-radiology
 sources:
-  CBIS-DDSM:
-    root: /private/CBIS
-    version: '<verified CBIS release>'
-    annotations:
-      - {path: mass_case_description_train_set.csv, official_split: train}
-      - {path: calc_case_description_train_set.csv, official_split: train}
-      - {path: mass_case_description_test_set.csv, official_split: test}
-      - {path: calc_case_description_test_set.csv, official_split: test}
   CMMD:
-    root: /private/CMMD
-    version: '<verified CMMD release>'
-    annotations: [{path: CMMD_clinicaldata_revision.xlsx}]
-  INbreast:
-    root: /private/INbreast
-    version: '<verified INbreast release>'
-    annotations: [{path: '<released annotation CSV>', separator: ';'}]
+    version: cmmd-reviewed-v2
+    correspondence: /private/verified-images.csv
+    enable_tasks: [tompei_density, tompei_birads]
 ```
 
-A single-seed full benchmark may set `seeds: [42]`. Set `name` and `reduced_sources: true` for an explicitly reduced-source experiment. A development backbone override requires a separate experiment name. BCDR-FM and BCDR-DM can be inserted in the ordered `enabled_sources` list after their individual releases have passed audit. Both strategies use precisely that list and the same accepted manifests.
+**INbreast.** Verify 410 PNGs, 410 unique crosswalk keys, 410 usable workbook keys, two non-image rows, 108 patient groups and zero unmatched files. Expect 203 CC, 206 MLO and one FB. The workbook, crosswalk and original filename must agree. Review image 20588308 as L/MLO with its academic disagreement retained. Native BI-RADS subdivisions stay distinct. The adapter never supplies missing ages. Each image, including FB, is an independent example with no invented study UID. Same-side views and acquisition month cannot establish an examination. See the [crosswalk source](https://github.com/IshaShah04/INBREAST_Project/blob/main/data/metadata.csv) and [academic supplement](https://openaccess.thecvf.com/content_CVPR_2019/supplemental/Zhang_Cascaded_Generative_and_CVPR_2019_supplemental.pdf).
 
-Each task declares scope, loss, original-to-canonical mapping, ordered classes and weight. The class count is the length of the ordered list. Eligibility is per task and per slot. Missing values are masked, unknown raw labels trigger review and explicit exclusions are recorded. CE uses training-only balanced weights. Each accumulated source update normalizes by the valid label mass across the entire effective batch, including uneven partial-label masks. BCE uses a separate mask for each verified positive finding. Source selection uses the equal-weight mean of evaluable CE task macro F1s within each dataset and then across datasets for the joint strategy. Configure a release-specific task registry under `sources.<dataset>.tasks` to replace that source's defaults. Changing mappings creates a new experiment identity.
+### Acceptance checklist
 
-## Audit and preprocessing
+1. Review `audits/<key>/report.md`, root and source `critical_issues.json`, `linkage.json`, `inventory.csv`, `unmatched.csv` and original annotations. Reconcile every difference from the expected release totals above. Those totals are manual review checks. No unresolved schema, join, corruption or identity issue may remain.
+2. Review `file_integrity.csv`, `duplicate_candidates.csv`, `excluded_samples.csv` and `vindr_development_integrity.csv`. File hashes and decoded float32 grayscale hashes (including shape) are SHA-256. Equal 64-bit difference hashes identify potential near duplicates. This screen can miss transformed copies and produce false positives. Hashes cover linked full images, including quarantined ones. Crops and masks are inventoried separately. Within a raster source all candidate patient groups are quarantined before splitting. Cross-source, source-to-target and within-development candidates block review. Official test comparisons use existing file hashes only. Resolve issues in a documented new release without modifying originals or changing the target split. Anonymous IDs cannot prove cross-collection patient disjointness.
+3. Verify `split_assignments.csv`, `accepted_samples.csv`, `task_labels.csv`, `missing_labels.csv` and `effective_coverage.csv`. Require one assignment per canonical patient, zero official test patients in development, defensible supervision and evaluable multiclass labels for every enabled source. CMMD requires both pathology classes in training and supported pathology validation. Review validation representativeness and sample size before accepting. No source is silently dropped.
+4. Only a successful automatic audit writes the shared fingerprint map `accepted.json`. This alone cannot start training. Inspect `review.json` in the run directory and copy the reviewed `audit_id` to section 3 or private YAML. Training checks this ID, the versioned manifests, discovered file lists, annotation digests and linked image bytes on reopening. Keep inputs immutable during a session. Use a new `sources.<source>.version` and rerun AUDIT after changes.
 
-Every accepted source has normalized patient, study, breast, image, lesion, task and partition tables, original annotations, SHA-256 manifests, plots, missing-label reasons and a critical-issue report. Official source test patients stay out of training and validation. Remaining eligible patients undergo grouped splitting, stratified on their observed class signatures when group counts permit. An accepted snapshot persists the assignments. Resume verifies its fingerprint, source annotation hashes and source file bytes.
+### Budgets and modes
 
-Exact source image hashes are checked within and across collections and against the existing VinDr manifest. Optional per-source `decoded_hashes: true` records hashes of normalized decoded arrays. `near_duplicates: true` flags **equal 64-bit difference hashes** as review candidates among enabled sources. These checks cannot rule out all transformed duplicates. Unresolved candidates block training. Keep a reviewed release record if you quarantine or relink cases and assign the curated inputs a new version. Failed audits record the blocking error and may have partial tables. An unresolved linkage error must be corrected before final counts are available.
+| Mode | Work |
+|---|---|
+| AUDIT | CPU verification, grouped source preparation and reports only |
+| SMOKE | Synthetic CPU fixtures, one warm-up and one trainable update per source, six short target arms |
+| PILOT | First seed, both selected backbones, one warm-up and two trainable updates per source per strategy, no target training |
+| FULL | Original 8 warm-up and 64 trainable updates per source per strategy, then the matched target protocol at all configured seeds |
 
-External DICOM processing uses pydicom modality and VOI transforms and excludes stored padding from grayscale scaling. The first VOI alternative is used. MONOCHROME1 has a single inversion; consistent explicit presentation shapes are honored. Complex presentation LUT sequences, contradictory polarity, multiframe images, processing-intent DICOMs, constant DICOM ranges and unsupported color images need an explicit verified presentation policy. Install a compatible pydicom codec for the transfer syntax in your release. PNG, TIFF and JPEG accept unsigned grayscale or identical RGB channels. Source intensities are letterboxed with the Stage 1 geometry and normalized with the Stage 1 ImageNet settings. Validation has deterministic transforms. The optional cache binds source bytes, preprocessing settings, version and resolution and checks the saved array. For authorized data previews set `preview_images: true` and use private output storage.
+At the default 8 × 2 effective batch, FULL draws 128 warm-up and 1,024 trainable examples per source. This is a fixed comparison budget. It gives less than one trainable pass when the accepted training population exceeds 1,024 and repeated passes for small sources. Review actual `trainable_passes`, class coverage, pilot memory, throughput and validation behavior. For a separately preregistered exposure study, set per-source quotas to `ceil(desired_passes * n_train / effective_batch)` under `source_training.quotas` and give the study a separate name. Both arms share these quotas. Retain the primary settings for the original comparison. A pilot cannot establish convergence.
+
+For the pilot, rerun sections 1–9 on GPU with the reviewed ID, `MODE="PILOT"` and `START_TRAINING=True`. For the frozen full protocol set `MODE="FULL"` and run sections 1–20. Training checks the configurable GPU and storage minima. They are lower bounds. Reserve additional space for all optimizer checkpoints, model exports and cached resolutions. No pilot or smoke handoff is eligible. The fresh ImageNet tensor digest is checked across arms and restarts for each backbone and seed.
+
+### Supervision and preprocessing
+
+Verified examinations with one CC and one MLO for a side can form a pair. Single observations carry explicit projection fields and a view mask. The backbone processes only valid slots. Unknown and FB images use one computational slot without a CC designation. The Stage 1 target remains paired. [tasks.yaml](../configs/stage2/tasks.yaml) defines dataset-specific heads. Missing labels and unobserved findings are masked, unknown labels require review, and training-only class weights and gradient accumulation use valid labels. Source selection averages evaluable multiclass macro F1 within each source and then across sources. Positive-only recall cannot measure specificity and never selects a checkpoint.
+
+Rendered grayscale PNG, JPEG and TIFF use unsigned dtype scaling, aspect-preserving letterboxing, the recorded input resolution and ImageNet normalization. Identical RGB channels can be collapsed. Constant ranges, unsupported channels, unreadable files and unsafe bit depths fail the audit. Augmentation is training-only. The optional local cache stores checksummed letterboxed floats keyed by source content, settings, resolution, torch version and preprocessing version. DICOMs retain the original modality/VOI, padding and polarity policy. Install a pydicom codec for the release if needed. No DICOM transforms are applied to rendered files.
+
 
 ## Execute and resume
 
-Run from the repository root with a private override file.
+Run from the repository root. The CLI defaults to AUDIT. First run the following commands with the default paths or a private YAML override in audit mode.
+
+```bash
+sanvia-stage2 plan
+sanvia-stage2 audit --device cpu
+```
+
+After review create a private override outside Git with the same source settings used for AUDIT. An example for FULL is
+
+```yaml
+mode: full
+accepted_audit: '<reviewed audit_id from review.json>'
+cache: /content/sanvia_cache
+sources:
+  CMMD:
+    correspondence: /private/verified-images.csv
+    version: cmmd-reviewed-v2
+```
+
+Use exactly the paths and version that passed AUDIT. For PILOT use `mode: pilot` and `sanvia-stage2 run-all --config /private/pilot.yaml`. For FULL the steps are
 
 ```bash
 sanvia-stage2 plan --config /private/stage2.yaml
-sanvia-stage2 audit --config /private/stage2.yaml
 sanvia-stage2 prepare --config /private/stage2.yaml
 sanvia-stage2 train-sequential --config /private/stage2.yaml
 sanvia-stage2 train-multi-dataset --config /private/stage2.yaml
@@ -118,8 +163,9 @@ Rerun the same command after interruption. Source recovery resumes at a committe
 ## Reporting and research handoff
 
 ```text
+<output>/audits/<key>/<source>/   private inventories, labels, exclusions, splits, hashes
 <output>/<mode>/<name>/<benchmark-key>/
-  audit/<source>/                 normalized tables, split assignments, plots
+  review.json                     review ID and projected per-source exposure
   <backbone>/<seed>/<strategy>/
     source/<stage>/               selected and last source checkpoints
     source/                       budgets, trajectories, forgetting, pre-target export

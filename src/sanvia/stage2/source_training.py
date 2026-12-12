@@ -15,7 +15,7 @@ import torch
 from sanvia.evaluation.evaluator import autocast_context, batch_to_device
 from sanvia.evaluation.metrics import compute_task_metrics
 from sanvia.models.backbone_factory import build_backbone
-from sanvia.stage2.export import export_backbone, load_export
+from sanvia.stage2.export import export_backbone, load_export, verify_initialization
 from sanvia.stage2.source_data import SourceDataset, draws, loader
 from sanvia.stage2.source_model import SourceModel, label_mass, masked_loss
 from sanvia.stage2.stage1_artifacts import require
@@ -253,7 +253,9 @@ def train_source(
     set_global_seed(seed)
     out.mkdir(parents=True, exist_ok=True)
     registry = {s: d["tasks"] for s, d in data.items()}
-    model = SourceModel(build_backbone(spec, pretrained=cfg["pretrained"]), registry).to(device)
+    backbone = build_backbone(spec, pretrained=cfg["pretrained"])
+    origin_record = verify_initialization(backbone, identity, out.parents[1]) if cfg["pretrained"] else None
+    model = SourceModel(backbone, registry).to(device)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     pre = snapshot.config["data"]["preprocessing"]
@@ -351,6 +353,7 @@ def train_source(
         dict(
             identity=identity,
             origin="external_supervised",
+            imagenet=origin_record,
             tasks=registry,
             preprocessing=pre,
             budget=budget,

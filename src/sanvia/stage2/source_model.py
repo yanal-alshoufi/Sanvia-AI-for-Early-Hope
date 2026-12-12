@@ -42,8 +42,14 @@ def label_mass(batches: list[dict], tasks: dict, weights: dict) -> dict[str, flo
     """Compute each task's effective denominator across a gradient-accumulation window."""
     mass = dict.fromkeys(tasks, 0.0)
     for batch in batches:
-        for name in tasks:
+        for name, task in tasks.items():
             mask = batch[name + "_mask"]
+            valid = batch[name][mask]
+            if task["loss"] == "ce":
+                width = len(task["classes"]) if "classes" in task else len(weights[name])
+                require(((valid >= 0) & (valid < width) & (valid == valid.long())).all(), "Invalid unmasked class index")
+            else:
+                require(((valid == 0) | (valid == 1)).all(), "Invalid unmasked binary label")
             if name in weights:
                 labels = batch[name][mask].long()
                 mass[name] += float(weights[name][labels].sum())

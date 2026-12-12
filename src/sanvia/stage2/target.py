@@ -14,7 +14,7 @@ from sanvia.evaluation.evaluator import evaluate, measure_inference_time
 from sanvia.evaluation.visualizations import plot_confusion_matrix, plot_learning_curves
 from sanvia.models.backbone_factory import build_backbone
 from sanvia.models.multitask_model import MultiViewMultiTaskModel, build_model
-from sanvia.stage2.export import export_backbone, load_export
+from sanvia.stage2.export import export_backbone, load_export, verify_initialization
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.training.checkpointing import save_checkpoint, verify_resume_compatibility
 from sanvia.training.losses import MultiTaskLoss
@@ -87,12 +87,15 @@ def train_target(
         model = FrozenProbe(spec, t, td.age_enabled, pretrained)
     else:
         model = build_model(spec, t, td.age_enabled, pretrained=pretrained)
+    origin_record = verify_initialization(model.backbone, identity, out.parents[1]) if pretrained else None
     initial = source or (out / "initial_backbone.pt")
     if source is not None:
         load_export(source, spec, model.backbone)
     else:
         if resume and initial.is_file():
             load_export(initial, spec, model.backbone)
+            if pretrained:
+                verify_initialization(model.backbone, identity, out.parents[1])
         else:
             export_backbone(
                 model.backbone,
@@ -100,6 +103,7 @@ def train_target(
                 initial,
                 dict(
                     identity=identity,
+                    imagenet=origin_record,
                     origin="imagenet" if pretrained else "smoke_random",
                     preprocessing=cfg["data"]["preprocessing"],
                 ),

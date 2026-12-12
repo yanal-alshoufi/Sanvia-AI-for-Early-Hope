@@ -75,7 +75,12 @@ def main(argv=None):
 
             print(json.dumps(bench.plan(), indent=2))
         else:
+            print("Private audit directory", bench.audit_dir, flush=True)
             print(bench.execute(action, not args.no_resume))
+            if action in {"audit", "prepare"}:
+                print("Review", bench.out / "review.json", "before accepting audit", bench.audit_id)
+    except ValueError as exc:
+        parser.exit(2, f"Stage 2 blocked. {exc}\n")
     except FileNotFoundError as exc:
         parser.exit(
             2, f"Required artifact or authorized data path is missing: {exc}. Check the paths in --config and run prepare.\n"

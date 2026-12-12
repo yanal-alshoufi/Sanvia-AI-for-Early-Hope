@@ -13,14 +13,14 @@ from sanvia.stage2.stage1_artifacts import local_path, require
 SIDES = {"L": "L", "LEFT": "L", "R": "R", "RIGHT": "R"}
 
 
-def table(path: Path, columns: set[str], sep: str = ",") -> pd.DataFrame:
+def table(path: Path, columns: set[str], sep: str = ",", sheet=None) -> pd.DataFrame:
     """Validate the release header before interpreting any rows."""
     frame = (
-        pd.read_excel(path, dtype=str, keep_default_na=False)
+        pd.read_excel(path, sheet_name=sheet or 0, dtype=str, keep_default_na=False)
         if path.suffix.lower() in {".xls", ".xlsx"}
         else pd.read_csv(path, sep=sep, dtype=str, keep_default_na=False, encoding="utf-8-sig")
     )
-    frame.columns = frame.columns.str.strip()
+    frame.columns = frame.columns.str.strip().str.replace(r"\s+", " ", regex=True)
     missing = columns - set(frame)
     require(not missing, f"{path} is missing required columns {sorted(missing)}. Available: {list(frame)}")
     return frame
@@ -256,3 +256,16 @@ class BCDR(Adapter):
 
 
 ADAPTERS = {"CBIS-DDSM": CBIS, "CMMD": CMMD, "INbreast": INbreast, "BCDR-FM": BCDR, "BCDR-DM": BCDR}
+
+
+def adapter_for(name, cfg):
+    """Legacy annotation lists still select the DICOM adapters."""
+    from sanvia.stage2.cmmd import CMMDPNG
+    from sanvia.stage2.raster import CBISJPEG, INbreastPNG
+
+    layout = cfg.get("layout", "dicom")
+    if layout == "dicom":
+        return ADAPTERS[name](cfg)
+    cls = {("CBIS-DDSM", "jpeg"): CBISJPEG, ("CMMD", "png"): CMMDPNG, ("INbreast", "png"): INbreastPNG}.get((name, layout))
+    require(cls is not None, f"Unsupported layout {layout} for {name}")
+    return cls(cfg)

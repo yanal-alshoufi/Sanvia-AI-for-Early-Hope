@@ -45,10 +45,12 @@ class Snapshot:
     png_hashes: set[str]
 
 
-def read_target(root: Path, images: Path, cfg: dict, dataset: dict) -> tuple[TrainingData, set[str]]:
+def read_target(
+    root: Path, images: Path, cfg: dict, dataset: dict, development: dict | None = None
+) -> tuple[TrainingData, set[str]]:
     """Verify study files and target bytes. Use test identifiers only for integrity."""
     splits = root / "splits"
-    development = {}
+    study_partitions = {}
     groups = []
     files = {}
     settings = cfg["data"]["split"]
@@ -59,14 +61,14 @@ def read_target(root: Path, images: Path, cfg: dict, dataset: dict) -> tuple[Tra
         official = settings["official_test_value" if partition == "official_test" else "official_train_value"]
         ids = frame.study_id.tolist()
         require(
-            ids and all(ids) and len(set(ids)) == len(ids) and not set(ids).intersection(development),
+            ids and all(ids) and len(set(ids)) == len(ids) and not set(ids).intersection(study_partitions),
             "Overlapping or missing study IDs",
         )
         require(
             set(frame.official_split) == {official} and set(frame.final_split) == {partition},
             f"Incorrect study partition in {path}",
         )
-        development.update(dict.fromkeys(ids, partition))
+        study_partitions.update(dict.fromkeys(ids, partition))
         groups.append(sorted(ids))
     digest = manifest_checksum(pd.DataFrame({"f": list(files), "h": list(files.values())}))
     summary = load_json(splits / "split_summary.json")
@@ -90,7 +92,7 @@ def read_target(root: Path, images: Path, cfg: dict, dataset: dict) -> tuple[Tra
     image_splits = {}
     with path.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
-            part = development.get(row["study_id"])
+            part = study_partitions.get(row["study_id"])
             require(
                 part in {"train", "validation", "official_test"} and row["final_split"] == part, "Sample/study split mismatch"
             )
@@ -112,7 +114,14 @@ def read_target(root: Path, images: Path, cfg: dict, dataset: dict) -> tuple[Tra
         paths = []
         for rel in frame[f"{view}_image_relpath"]:
             actual = local_path(images, rel)
-            require(sha256_file(actual) == index.at[rel, "sha256"], f"Changed eligible VinDr image {rel}")
+            if development is not None:
+                from sanvia.stage2.integrity import inspect_file
+
+                development[rel] = inspect_file(actual)
+                digest = development[rel]["sha256"]
+            else:
+                digest = sha256_file(actual)
+            require(digest == index.at[rel, "sha256"], f"Changed eligible VinDr image {rel}")
             paths.append(str(actual))
         frame[f"{view}_image_path"] = paths
     spaces = build_label_spaces(cfg)
@@ -165,7 +174,7 @@ def read_target(root: Path, images: Path, cfg: dict, dataset: dict) -> tuple[Tra
     ), set(index.sha256)
 
 
-def read_snapshot(root: Path, images: Path, pair: list[str] | None = None) -> Snapshot:
+def read_snapshot(root: Path, images: Path, pair: list[str] | None = None, development: dict | None = None) -> Snapshot:
     """Read actual Stage 1 output files. A missing baseline can be reproduced on the saved split."""
     reports = root / "reports"
     report = load_json(reports / "reproducibility_report.json")
@@ -190,7 +199,7 @@ def read_snapshot(root: Path, images: Path, pair: list[str] | None = None) -> Sn
     require(len(selected) == 2 and len(set(selected)) == 2, "Exactly two distinct backbones required")
     dataset = load_json(root / "manifests/dataset_manifest.json")
     require(dataset == report["dataset"], "Dataset and reproducibility report disagree")
-    td, hashes = read_target(root, images, cfg, dataset)
+    td, hashes = read_target(root, images, cfg, dataset, development)
     baselines = {}
     for name in selected:
         spec = get_backbone_spec(cfg, name)
@@ -250,3 +259,52 @@ def read_snapshot(root: Path, images: Path, pair: list[str] | None = None) -> Sn
         issues.append("historical summary does not prove ImageNet initialization")
         baselines[name] = dict(summary=summary, checkpoint=run / "best.pt", predictions=predictions, incompatibilities=issues)
     return Snapshot(cfg, list(selected), td, baselines, report, hashes)
+
+
+def verify_reference(snapshot: Snapshot, root: Path, reference: dict) -> dict:
+    """Compare independently computed evidence with user-supplied acceptance assertions."""
+    splits = root / "splits"
+    partitions = ("train", "validation", "official_test")
+    counts = pd.read_csv(splits / "final_sample_manifest.csv", usecols=["final_split"]).final_split.value_counts().to_dict()
+    observed = dict(
+        split_id=snapshot.data.split_id,
+        seed=snapshot.config["data"]["split"]["seed"],
+        studies={k: len(pd.read_csv(splits / f"{k}_studies.csv", usecols=["study_id"])) for k in partitions},
+        samples=counts,
+        runs={},
+    )
+    for k in ("split_id", "seed", "studies", "samples"):
+        require(observed[k] == reference[k], f"Original Stage 1 {k} differs from the expected snapshot: {observed[k]}")
+    require(set(snapshot.selected) == set(reference["runs"]), "Unexpected Stage 1 backbone selection")
+    comparison = {r["backbone"]: r for r in snapshot.report["final_selection"]["comparison"]}
+    for name in snapshot.selected:
+        baseline = snapshot.baselines[name]
+        for file in ("checkpoint", "predictions"):
+            require(baseline[file].is_file(), f"Restore the original Stage 1 {file} at {baseline[file]}")
+        conflicts = [k for k in baseline["incompatibilities"] if not k.startswith("historical summary")]
+        require(not conflicts, f"Incompatible original {name} artifacts: {conflicts}")
+        summary = baseline["summary"]
+        val = summary["validation"]
+        actual = dict(
+            run_id=summary["run_id"],
+            input_size=summary["input_size"],
+            birads=val["birads"]["macro_f1"],
+            density=val["density"]["macro_f1"],
+            score=val["selection_score"],
+        )
+        expected = reference["runs"][name]
+        for k, field in dict(
+            run_id="run_id",
+            input_size="input_size",
+            birads="birads_macro_f1",
+            density="density_macro_f1",
+            score="selection_score",
+        ).items():
+            matches = (
+                actual[k] == expected[k]
+                if k in {"run_id", "input_size"}
+                else np.isclose(actual[k], expected[k], atol=5.01e-7, rtol=0)
+            )
+            require(matches and comparison[name][field] == actual[k], f"Inconsistent Stage 1 {name} {k}")
+        observed["runs"][name] = actual
+    return observed
