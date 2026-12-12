@@ -4,14 +4,11 @@ The Stage 2 feature branch adds sequential and joint supervised source training,
 
 ## Quick start (Google Colab)
 
-1. Put this repository on Google Drive (for example `MyDrive/SANVIA`) or clone it, then `git init`/commit if needed
-   (DVC and run metadata need a Git repository).
-2. Open `notebooks/Sanvia_Stage2_Backbone_Benchmark.ipynb`, select a GPU runtime, set `REPO_DIR` in the first cell, run all.
-3. Data is read from `/content/drive/MyDrive/VnDir_Mammo`; all persistent outputs go to
-   `/content/drive/MyDrive/VnDir_Mammo/sanvia_outputs`.
+1. Open [Sanvia_Stage2_Domain_Adaptation.ipynb](notebooks/Sanvia_Stage2_Domain_Adaptation.ipynb) from `stage2-domain-adaptation` in a CPU runtime. Keep AUDIT mode and training disabled.
+2. Run sections 1–4. Review the [private clean target evidence](docs/stage2.md#clean-target-review) before entering `ACCEPTED_TARGET` and rerunning sections 3–4. Stage 1 stays read-only.
+3. Continue to sections 5–8 for CBIS-DDSM, CMMD and INbreast. Review source evidence separately. Keep all private outputs outside Git.
 
-Command line (data stages only): `python scripts/prepare_data.py --data-dir /path/to/VnDir_Mammo`.
-Synthetic end-to-end check (no real data, no downloads): `python scripts/smoke_test_synthetic.py --backbones MobileNetV3-Large DenseNet121 ResNet50`.
+For a synthetic Stage 2 check, run `sanvia-stage2 smoke-test --output /tmp/sanvia-stage2`. The following layout and original benchmark details describe Stage 1. Do not rerun Stage 1 preparation on the archive.
 
 ## Layout
 

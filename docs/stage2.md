@@ -1,6 +1,6 @@
 # Supervised cross-dataset transfer for SANVIA
 
-Stage 2 asks whether supervision from external mammography collections improves two backbones on the held-out VinDr **validation** studies. Each selected backbone gets three target initializations for each seed. All three arms use the same controlled Stage 1 VinDr training protocol.
+Stage 2 asks whether supervision from external mammography collections improves two backbones on the held-out VinDr **validation** studies. Each selected backbone gets three target initializations for each seed. All three arms use one derived clean VinDr split and its train-only fits with the Stage 1 architecture and training settings.
 
 | Arm | Initialization used for target training |
 |---|---|
@@ -8,7 +8,7 @@ Stage 2 asks whether supervision from external mammography collections improves 
 | Sequential | The selected checkpoint after CBIS-DDSM, CMMD, then INbreast by default |
 | Multi-dataset | The selected joint checkpoint from homogeneous, quota-balanced source batches |
 
-Starting external training from ImageNet isolates external supervision. Starting from a VinDr-fine-tuned checkpoint would introduce target supervision before the intervention. Stage 1 checkpoints and validation summaries provide baseline evidence. Stage 1 logs its weight enum even for a run with pretraining disabled, and its prediction CSV omits probabilities. Stage 2 reproduces a fresh baseline at each evaluated seed. The split seed and original age and normalization fits stay fixed across target training seeds.
+Starting external training from ImageNet isolates external supervision. Starting from a VinDr-fine-tuned checkpoint would introduce target supervision before the intervention. Stage 1 checkpoints and validation summaries document the historical selection. Stage 1 logs its weight enum even for a run with pretraining disabled, and its prediction CSV omits probabilities. Stage 2 reproduces a fresh baseline at each evaluated seed. The clean assignments and new training-only fits stay fixed across target training seeds.
 
 ## Installation and first run
 
@@ -28,7 +28,7 @@ For GPU execution, install the PyTorch and torchvision build appropriate for you
 
 ## Colab audit before training
 
-Open [the Stage 2 notebook](../notebooks/Sanvia_Stage2_Domain_Adaptation.ipynb) from `stage2-domain-adaptation` in a CPU runtime. Run sections 1–8. Leave `MODE="AUDIT"`, `START_TRAINING=False` and `ACCEPTED_AUDIT=None`. The normal Drive mount follows the existing shortcut. Keep reports, image correspondence, aliases and notebook outputs private. No second account mount or dataset download is needed.
+Open [the Stage 2 notebook](../notebooks/Sanvia_Stage2_Domain_Adaptation.ipynb) from `stage2-domain-adaptation` in a CPU runtime. Run sections 1–4. Leave `MODE="AUDIT"`, `START_TRAINING=False`, `ACCEPTED_TARGET=None` and `ACCEPTED_AUDIT=None`. Stop for [clean target review](#clean-target-review) before running sections 5–8. The normal Drive mount follows the existing shortcut. Keep reports, image correspondence, aliases and notebook outputs private. No second account mount or dataset download is needed.
 
 Section 1 uses a clean feature checkout, fast-forwards it if possible and never resets edits. If another branch has uncommitted work, keep it intact and set `SANVIA_STAGE2_REPO` to a separate clean checkout. Confirm the printed revision. Section 2 installs the editable package, including readers for XLS and XLSX plus test-only xlwt for preflight. Section 3 exposes the paths and an optional private YAML override. Defaults are relative to `/content/drive/MyDrive`.
 
@@ -53,7 +53,10 @@ drive.mount("/content/drive")
 
 ```python
 import subprocess, sys
-subprocess.run([sys.executable, "-m", "sanvia.stage2.cli", "audit", "--device", "cpu"], check=True)
+cli = [sys.executable, "-m", "sanvia.stage2.cli"]
+subprocess.run([*cli, "review-target", "--device", "cpu"], check=True)
+# After the checks below, put the reviewed target_id in a private YAML under accepted_target.
+subprocess.run([*cli, "audit", "--device", "cpu", "--config", "/content/reviewed.private.yaml"], check=True)
 ```
 
 A nonzero exit is expected if CMMD has no independently verified image-to-side file. Inspect the printed private audit directory even after failure. The notebook catches this error to display the reports. Allow time for all linked full source images and eligible target PNGs to be read. Keep Drive mounted and use a single writer.
@@ -63,6 +66,28 @@ A nonzero exit is expected if CMMD has no independently verified image-to-side f
 The reader verifies `reports/{resolved_config.yaml,selection_decision.json,reproducibility_report.json}`, `manifests/{png_image_manifest.csv,dataset_manifest.json}`, all three study CSVs, `split_summary.json`, `age_report.json`, `final_sample_manifest.csv`, `preprocessing/fitted_preprocessing.json` and each selected run's resolved configuration, summary, predictions and trusted best checkpoint. Preserve the original paths inside saved artifacts. Use the separate image root for relocation.
 
 [stage1_reference.yaml](../configs/stage2/stage1_reference.yaml) contains acceptance assertions supplied for the historical snapshot. Actual metrics, run IDs and input sizes come from the validated artifacts. The reader checks both task scores and their mean to six decimal places. It recomputes the study split identity and counts the original files. Expect split `split-d2d42a3c7075`, seed 42, 3,200 / 800 / 1,000 studies and 6,399 / 1,599 / 2,000 samples in train / validation / official test order. Official test IDs and existing hashes are for integrity only. No official test images are read or loaded. Do not edit the reference to clear a disagreement. Restore the matching snapshot. Use only trusted historical checkpoints. [VinDr-Mammo access](https://physionet.org/content/vindr-mammo/1.0.0/)
+
+### Clean target review
+
+The historical run contains cross-partition byte matches. Its validation estimates may reflect leakage. EfficientNetV2-S and ResNet50 remain the historically selected pair for this experiment. Their ranking **has not been independently revalidated across all six backbones on the clean split**. Selection on earlier validation data can still introduce bias. Report historical metrics separately. Estimate adaptation gains only from fresh paired clean ImageNet runs for the same backbone and seed.
+
+Section 4 derives a private candidate under `<output>/target_integrity/vindr-clean-v1/<target_id>/`. The strict direct reader rejects a cross-split fingerprint. The remediation path authenticates the original studies, sample rows, PNG index and selection. It groups every referenced SHA-256 across all three partitions before excluding anything. Every implicated train or validation study loses both breasts and all its eligible projections, even if only one view matched. This removes the risk that related views survive the exclusion. No reassignment, replenishment, relabeling or resplitting occurs. The official study assignments and sample records remain intact. Historical statistics and checkpoint identities are verified against the original development records only.
+
+**Review checklist**
+
+1. Confirm the historical evidence in `historical_stage1.json` against the reference above. Inspect `duplicate_conflicts.json` privately. Each group records the digest, partition, study, breast, side, view, image, relative path and verification result. Check both commits and parent checksums. Only development files have observed hashes. The official test comparison is limited to stored hashes, so it cannot detect re-encoded test copies.
+2. Reconcile the following independent observations. These are expectations pending verification. The analysis reported 19,996 references, zero invalid SHA-256 values, 104 groups (60 train/test, 28 train/validation, 16 validation/test), 208 unique images, 54 studies and 106 breast samples. Expect 132 affected development image verifications and 15,996 total development image verifications.
+
+   | Partition | Directly affected images | Affected studies | Directly affected samples | Expected retained studies |
+   |---|---:|---:|---:|---:|
+   | Train | 88 | 23 | 45 | 3,177 |
+   | Validation | 44 | 12 | 23 | 788 |
+   | Official test | 76 | 19 | 38 | 1,000 |
+
+3. Reconcile `exclusions.json` with `assignments.json` and `final_sample_manifest.csv`. Verify all 35 expected development studies have been removed and the official 2,000 samples are unchanged. Record **exact** counts from `review.json → summary → retained` for each partition. Whole-study exclusions can remove additional unaffected samples. Check `dataset_manifest.json` for the derived split ID, dataset ID, manifest hash and parent lineage.
+4. Verify zero failures and zero retained candidate groups. `development_integrity.json` covers the retained projections. Equal file hashes, shape-aware decoded grayscale hashes or 64-bit difference hashes within or across development partitions block publication. A difference hash can be a false positive. Investigate every candidate. A failed attempt has a private `attempt-*/blocked.json` and any available diagnostic reports. Restore damaged inputs from the verified archive or resolve the issue through a documented new version. Never edit the archive, relax a guard or fabricate an acceptance ID.
+5. Check `fitted_preprocessing.json`. Only retained training observations contribute to the global intensity window when configured, age median and scaling (once per study when enabled), and masked class weights. Dtype scaling has no learned window. The clean fits apply unchanged to validation and all three arms.
+6. If all checks agree, copy the full `target_id` from the candidate's `review.json` into `ACCEPTED_TARGET` in section 3. Rerun sections 3–4 to regenerate the candidate independently and check its file hashes against the saved bundle. Then run sections 5–8 with training disabled. Preserve this target ID for all subsequent runs. The separate source audit ID only becomes available after successful source checks. A changed target invalidates source audit reuse. Keep inputs immutable within a session. Reopening rechecks the development images and may take time on Drive.
 
 ### Source linkage and review
 
@@ -125,14 +150,17 @@ Rendered grayscale PNG, JPEG and TIFF use unsigned dtype scaling, aspect-preserv
 Run from the repository root. The CLI defaults to AUDIT. First run the following commands with the default paths or a private YAML override in audit mode.
 
 ```bash
-sanvia-stage2 plan
-sanvia-stage2 audit --device cpu
+sanvia-stage2 review-target --device cpu
+# Perform clean target review, then set accepted_target in the private file.
+sanvia-stage2 plan --config /private/reviewed.yaml
+sanvia-stage2 audit --device cpu --config /private/reviewed.yaml
 ```
 
 After review create a private override outside Git with the same source settings used for AUDIT. An example for FULL is
 
 ```yaml
 mode: full
+accepted_target: '<reviewed target_id from target_integrity>'
 accepted_audit: '<reviewed audit_id from review.json>'
 cache: /content/sanvia_cache
 sources:
@@ -163,6 +191,7 @@ Rerun the same command after interruption. Source recovery resumes at a committe
 ## Reporting and research handoff
 
 ```text
+<output>/target_integrity/vindr-clean-v1/<target_id>/   private target review and clean manifest
 <output>/audits/<key>/<source>/   private inventories, labels, exclusions, splits, hashes
 <output>/<mode>/<name>/<benchmark-key>/
   review.json                     review ID and projected per-source exposure

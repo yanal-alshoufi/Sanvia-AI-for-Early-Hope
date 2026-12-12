@@ -1,4 +1,5 @@
 mode: audit
+accepted_target: null
 accepted_audit: null
 minimum_gpu_free_gib: 2
 stage1_reference: stage1_reference.yaml

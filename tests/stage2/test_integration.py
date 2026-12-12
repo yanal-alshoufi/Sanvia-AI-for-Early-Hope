@@ -55,6 +55,9 @@ def test_primary_entry_points_and_reuse(tmp_path, monkeypatch):
         r["validation"]["selection_score"] = score
         for t in ("birads", "density"):
             r["validation"][t].update(macro_f1=score, qwk=0.5, minority_recall=0.5)
+    mixed = [dict(results[0], identity=dict(results[0]["identity"], target_split="historical")), *results[1:]]
+    with pytest.raises(ValueError, match="Mixed target snapshots"):
+        compare(mixed, [first, second], [42], bench.cfg["selection"], out / "mixed", "full")
     chosen = compare(results, [first, second], [42], bench.cfg["selection"], out / "policy-fixture", "full")
     assert chosen["decisions"][first]["strategy"] == "sequential"
     assert chosen["decisions"][second]["strategy"] == "imagenet"

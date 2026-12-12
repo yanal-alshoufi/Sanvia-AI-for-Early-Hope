@@ -45,10 +45,16 @@ class Snapshot:
     png_hashes: set[str]
 
 
-def read_target(
-    root: Path, images: Path, cfg: dict, dataset: dict, development: dict | None = None
-) -> tuple[TrainingData, set[str]]:
-    """Verify study files and target bytes. Use test identifiers only for integrity."""
+@dataclass
+class TargetManifest:
+    studies: dict[str, str]
+    rows: list[dict]
+    references: list[dict]
+    png_hashes: set[str]
+
+
+def read_manifest(root: Path, cfg: dict, dataset: dict) -> TargetManifest:
+    """Authenticate the historical assignments. Metadata alone never authorizes training."""
     splits = root / "splits"
     study_partitions = {}
     groups = []
@@ -89,7 +95,9 @@ def read_target(
     )
     index = pd.read_csv(png_path, dtype=str, keep_default_na=False).set_index("relative_path", verify_integrity=True)
     rows = []
-    image_splits = {}
+    references = []
+    seen = set()
+    require(index.sha256.str.fullmatch(r"[0-9a-fA-F]{64}").all(), "Invalid or missing PNG SHA-256")
     with path.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             part = study_partitions.get(row["study_id"])
@@ -102,28 +110,79 @@ def read_target(
                 rel = row[f"{view}_image_relpath"]
                 entry = index.loc[rel]
                 require(entry.image_id == row[f"{view}_image_id"], "Image identifier disagrees with PNG manifest")
-                require(image_splits.setdefault(entry.sha256, part) == part, "Image fingerprint crosses target splits")
-            if part != "official_test":
-                rows.append(row)
+                require(
+                    rel and not Path(rel).is_absolute() and ".." not in Path(rel).parts and Path(rel).as_posix() == rel,
+                    "Unsafe image reference",
+                )
+                require(rel not in seen, "Repeated target path or official-test alias")
+                seen.add(rel)
+                references.append(
+                    dict(
+                        study_id=row["study_id"],
+                        sample_id=row["sample_id"],
+                        laterality=row["laterality"],
+                        view=view,
+                        partition=part,
+                        image_id=entry.image_id,
+                        relative_path=rel,
+                        sha256=entry.sha256.lower(),
+                    )
+                )
+            rows.append(row)
+    require(len({r["sample_id"] for r in rows}) == len(rows), "Repeated target sample")
+    return TargetManifest(study_partitions, rows, references, set(index.sha256.str.lower()))
+
+
+def enforce_split_integrity(references: list[dict]) -> None:
+    image_splits = {}
+    for ref in references:
+        part = ref["partition"]
+        require(image_splits.setdefault(ref["sha256"], part) == part, "Image fingerprint crosses target splits")
+
+
+def development_path(images: Path, ref: dict) -> Path:
+    require(ref["partition"] in ("train", "validation"), "Official test image access prohibited")
+    rel = ref["relative_path"]
+    actual = local_path(images, rel)
+    require(actual == images.resolve() / rel, "Symlinked target image paths are prohibited")
+    return actual
+
+
+def read_target(
+    root: Path, images: Path, cfg: dict, dataset: dict, development: dict | None = None
+) -> tuple[TrainingData, set[str]]:
+    """Strict direct reader. Only an independently derived clean split can resolve conflicts."""
+    manifest = read_manifest(root, cfg, dataset)
+    enforce_split_integrity(manifest.references)
+    paths = {}
+    for ref in manifest.references:
+        if ref["partition"] == "official_test":
+            continue
+        rel = ref["relative_path"]
+        actual = development_path(images, ref)
+        if development is not None:
+            from sanvia.stage2.integrity import inspect_file
+
+            development[rel] = inspect_file(actual)
+            digest = development[rel]["sha256"]
+        else:
+            digest = sha256_file(actual)
+        require(digest == ref["sha256"], f"Changed eligible VinDr image {rel}")
+        paths[rel] = str(actual)
+    return historical_fit(root, cfg, dataset, manifest.rows, paths), manifest.png_hashes
+
+
+def fit_target(cfg, dataset, rows, paths, age_report) -> TrainingData:
+    """Fit all learned target parameters anew, exclusively from the supplied training subset."""
+    rows = [r for r in rows if r["final_split"] != "official_test"]
+    require(bool(rows), "No retained development samples")
     frame = pd.DataFrame(rows)
     require(
         not frame.sample_id.duplicated().any() and set(frame.final_split) == {"train", "validation"},
         "Invalid eligible target sample identities",
     )
     for view in ("cc", "mlo"):
-        paths = []
-        for rel in frame[f"{view}_image_relpath"]:
-            actual = local_path(images, rel)
-            if development is not None:
-                from sanvia.stage2.integrity import inspect_file
-
-                development[rel] = inspect_file(actual)
-                digest = development[rel]["sha256"]
-            else:
-                digest = sha256_file(actual)
-            require(digest == index.at[rel, "sha256"], f"Changed eligible VinDr image {rel}")
-            paths.append(str(actual))
-        frame[f"{view}_image_path"] = paths
+        frame[f"{view}_image_path"] = [paths[rel] for rel in frame[f"{view}_image_relpath"]]
     spaces = build_label_spaces(cfg)
     for space in spaces:
         task = space.name
@@ -135,47 +194,57 @@ def read_target(
         require(raw.notna().all() and (raw == frame.loc[mask, f"{task}_encoded"]).all(), f"Invalid {task} encoding")
     frame["age"] = pd.to_numeric(frame.age)
     train, val = [frame[frame.final_split == p].reset_index(drop=True) for p in ("train", "validation")]
-    fitted = load_json(root / "preprocessing/fitted_preprocessing.json")
     norm_cfg = cfg["data"]["normalization"]
     normalizer = IntensityNormalizer()
     if norm_cfg["strategy"] == "global_window":
         normalizer = fit_global_window(
             pd.concat([train.cc_image_path, train.mlo_image_path]).tolist(), norm_cfg, cfg["project"]["seed"]
         )
-    require(normalizer.to_dict() == fitted["normalizer"], "Stage 1 normalizer differs from the original train-only fit")
-    age = AgeProcessor.from_dict(fitted["age_processor"]) if fitted["age_processor"] else None
-    age_report = load_json(splits / "age_report.json")
-    require(bool(age) == age_report["enabled"], "Inconsistent age artifacts")
-    if age:
-        expected = AgeProcessor().fit(train.drop_duplicates("study_id").age.to_numpy()).to_dict()
-        require(all(np.isclose(expected[k], v) for k, v in age.to_dict().items()), "Age processor differs from training-only fit")
+    age = AgeProcessor().fit(train.drop_duplicates("study_id").age.to_numpy()) if age_report["enabled"] else None
     weights = {}
     for space in spaces:
         labels = train.loc[train[f"{space.name}_valid"], f"{space.name}_encoded"].astype(int)
         weights[space.name] = compute_class_weights(
             labels.to_numpy(), space.num_classes, cfg["training"]["class_weights"]["scheme"]
         )
-        require(
-            np.allclose(weights[space.name], fitted["class_weights"][space.name]),
-            "Target class weights differ from training-only fit",
-        )
     return TrainingData(
         train,
         val,
         *spaces,
-        IntensityNormalizer.from_dict(fitted["normalizer"]),
+        normalizer,
         weights,
         bool(age),
         age,
-        fitted["age_reason"],
+        age_report["reason"],
         dataset["dataset_id"],
         dataset["dataset_manifest_hash"],
-        sid,
-    ), set(index.sha256)
+        dataset["split_id"],
+    )
+
+
+def historical_fit(root, cfg, dataset, rows, paths):
+    td = fit_target(cfg, dataset, rows, paths, load_json(root / "splits/age_report.json"))
+    fitted = load_json(root / "preprocessing/fitted_preprocessing.json")
+    require(td.normalizer.to_dict() == fitted["normalizer"], "Stage 1 normalizer differs from the original train-only fit")
+    require(td.age_enabled == bool(fitted["age_processor"]), "Inconsistent age artifacts")
+    if td.age_enabled:
+        require(
+            all(np.isclose(fitted["age_processor"][k], v) for k, v in td.age_processor.to_dict().items()),
+            "Age processor differs from training-only fit",
+        )
+        td.age_processor = AgeProcessor.from_dict(fitted["age_processor"])
+    for task, values in td.class_weights.items():
+        require(np.allclose(values, fitted["class_weights"][task]), "Target class weights differ from training-only fit")
+    return td
 
 
 def read_snapshot(root: Path, images: Path, pair: list[str] | None = None, development: dict | None = None) -> Snapshot:
-    """Read actual Stage 1 output files. A missing baseline can be reproduced on the saved split."""
+    cfg, report, selected = read_selection(root, pair)
+    td, hashes = read_target(root, images, cfg, report["dataset"], development)
+    return historical_snapshot(root, cfg, report, selected, td, hashes)
+
+
+def read_selection(root: Path, pair: list[str] | None = None):
     reports = root / "reports"
     report = load_json(reports / "reproducibility_report.json")
     decision = load_json(reports / "selection_decision.json")
@@ -199,7 +268,11 @@ def read_snapshot(root: Path, images: Path, pair: list[str] | None = None, devel
     require(len(selected) == 2 and len(set(selected)) == 2, "Exactly two distinct backbones required")
     dataset = load_json(root / "manifests/dataset_manifest.json")
     require(dataset == report["dataset"], "Dataset and reproducibility report disagree")
-    td, hashes = read_target(root, images, cfg, dataset, development)
+    return cfg, report, selected
+
+
+def historical_snapshot(root, cfg, report, selected, td, hashes):
+    """Match the original checkpoints and validation files against historical data only."""
     baselines = {}
     for name in selected:
         spec = get_backbone_spec(cfg, name)

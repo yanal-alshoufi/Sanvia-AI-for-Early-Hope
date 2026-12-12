@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 ACTIONS = (
+    "review-target",
     "audit",
     "prepare",
     "plan",
@@ -70,7 +71,11 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     try:
         bench = Benchmark(args.repo, configuration(args.repo, overrides), args.device)
-        if action == "plan":
+        if action == "review-target":
+            print("Private target reports", bench.execute(action))
+            print(bench.target.review["summary"])
+            print("After private review, set accepted_target to", bench.target.review["target_id"])
+        elif action == "plan":
             import json
 
             print(json.dumps(bench.plan(), indent=2))

@@ -2,12 +2,36 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Target integrity remediation
+
+Starting point `239d8ed281e343add34410750be14cb207fc37a5` on `stage2-domain-adaptation`. **Real-data verification and acceptance remain open.** The private Stage 1 manifests and preprocessing files were unavailable to this checkout. No official VinDr test images were accessed. No real target or source models were trained.
+
+The original Colab AUDIT correctly stopped at a cross-partition SHA-256. The independent manifest analysis reported 104 groups over 19,996 references, affecting 208 images, 54 studies and 106 breast samples. The 23 implicated training studies and 12 validation studies imply 3,177 and 788 retained studies if confirmed. Exact retained breast and projection counts require the private run. Keep the 1,000 official test studies intact.
+
+The [target review procedure](stage2.md#clean-target-review) supersedes earlier references to reusing the original split or fitted parameters. The historical reader remains strict. The review path authenticates the original snapshot and checks affected development files against their hashes. It retains official test metadata only for integrity and unchanged assignments. Whole-study exclusion, candidate screening, separate clean fits and immutable review bundles precede any source audit. The reviewed target ID binds the source audit, training identities and comparison matrix. CMMD still requires documented image-level correspondence and retains its duplicate, alias, laterality and label safeguards.
+
+EfficientNetV2-S and ResNet50 remain historical choices. Their selection has not been independently revalidated across all six backbones on the clean development split. Keep historical validation metrics separate. The future FULL benchmark must train a fresh matched ImageNet control for each backbone and seed, using the same clean protocol as both adaptation strategies.
+
+### Checks for this change
+
+- Full CPU regression suite on Python 3.12.14 and PyTorch 2.7.1+cpu passed all 125 tests with seven Matplotlib and MLflow deprecation warnings. Compile, Ruff lint and formatting, notebook schema and cleared-output checks passed.
+- The synthetic conflict fixture exercised all three split pairings. Four development studies lost all 16 projections. All 120 development projections were verified with the synthetic test files removed. The test checks for attempted official image opens and verifies that historical file digests are unchanged.
+- The CLI produced a private synthetic review. A local Jupyter AUDIT run on generated fixtures stopped before source discovery, regenerated the reviewed target after explicit acceptance, and audited CBIS-DDSM, CMMD and INbreast with training disabled.
+- The local SMOKE notebook completed all 20 code cells. The CLI reopened the same run. All six synthetic initializations passed digest checks and independent reload. Each synthetic backbone had one matched protocol across its three arms.
+- The separate Stage 1 synthetic smoke script completed all six tiny CPU backbones and local registry checks. Its fixture results have no bearing on the planned backbone ranking.
+
+### Outstanding private run
+
+Run notebook sections 1–4 in CPU AUDIT, reconcile every report with the independent analysis, and accept the exact target ID only after private review. Rerun sections 3–4, then 5–8. Resolve any outstanding source evidence before accepting a separate source audit ID. Keep training disabled for this verification.
+
+## Earlier milestones
+
 | Milestone | Acceptance criteria | State |
 |---|---|---|
 | 1. Stage 1 contract and reproducibility | Run the previously excluded checksum test, explain the cause, retain historical fingerprint interpretation, load the actual selection, run configuration and original study assignments. Reject mixed snapshots and official-test access. | Implemented and fixture-tested. Private snapshot pending. |
 | 2. Sources and audit | Read documented source schemas, distinguish image types and grouping levels, retain raw labels, gate ambiguous records, persist deterministic patient splits and detect duplicates across sources and target. Verify missing/partial labels, DICOM polarity, resizing and corrupt files on fixtures. | Implemented and fixture-tested. Authorized release audits pending. |
 | 3. Supervised source experiments | Encode valid views through the Stage 1 factory, route task heads, verify masked losses and frozen buffers, match per-source update budgets, verify both strategies and interrupted-run recovery. | Implemented. Both strategies passed CPU interruption recovery. |
-| 4. Controlled target benchmark | Restore exact target architecture, transforms, losses and split. Transfer only verified backbone weights. Run and compare paired baselines for each seed, test validation-only metrics, selection and handoff reload. | Implemented. Six-arm smoke and portable reload passed. |
+| 4. Controlled target benchmark | Verify target architecture, transforms, losses and reviewed clean split. Transfer only verified backbone weights. Run and compare paired baselines for each seed, test validation-only metrics, selection and handoff reload. | Implemented. Six-arm smoke and portable reload passed. |
 | 5. Operations and delivery | Exercise CLI and notebook, separate modes and tracking, validate reports, run all existing and new tests, scan changes for secrets, document real-data acceptance. | Verified locally, including notebook execution, tracking readback and CLI re-entry. Hosted Colab and real-data acceptance remain open. |
 
 ## Raster integration and validation

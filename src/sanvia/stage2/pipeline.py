@@ -22,8 +22,9 @@ from sanvia.stage2.comparison import compare, handoff
 from sanvia.stage2.preprocessing import pixels, preprocess
 from sanvia.stage2.raster import Raster
 from sanvia.stage2.source_training import train_source
-from sanvia.stage2.stage1_artifacts import read_snapshot, require, verify_reference
+from sanvia.stage2.stage1_artifacts import require
 from sanvia.stage2.target import train_target
+from sanvia.stage2.target_integrity import check_output, review_target
 from sanvia.stage2.tracking import register_handoff, stage_dvc, tracked
 from sanvia.utils.config import config_hash, deep_update
 from sanvia.utils.io import load_json, save_json, sha256_file
@@ -104,6 +105,14 @@ class Benchmark:
         self.cfg = cfg = configuration(self.repo, cfg)
         output = Path(cfg["output"]).resolve()
         self.mode = cfg["mode"]
+        self.git = get_git_metadata(self.repo)
+        self.git.pop("remote", None)
+        self.code = config_hash(
+            {str(p.relative_to(self.repo)): sha256_file(p) for p in sorted((self.repo / "src/sanvia").rglob("*.py"))}, 64
+        )
+        self.target = None
+        if not cfg.get("synthetic"):
+            check_output(cfg)
         self.base = output / self.mode
         self.base.mkdir(parents=True, exist_ok=True)
         self.lock = FileLock(output / ".stage2-writer.lock", timeout=0)
@@ -122,18 +131,11 @@ class Benchmark:
             with self.lock:
                 self.snapshot = smoke_inputs(self.base / "synthetic-fixture", self.repo, cfg)
         else:
-            self.snapshot = read_snapshot(
-                Path(cfg["stage1_output"]), Path(cfg["vindr_images"]), cfg["pair_override"], self.development
-            )
-            if cfg.get("stage1_reference") and not cfg["pair_override"]:
-                reference = yaml.safe_load((self.repo / "configs/stage2" / cfg["stage1_reference"]).read_text())
-                self.verified_stage1 = verify_reference(self.snapshot, Path(cfg["stage1_output"]), reference)
+            self.target = review_target(self.repo, cfg, self.code, self.git["commit"])
+            self.snapshot = self.target.snapshot
+            self.verified_stage1 = self.target.historical
+            self.development = self.target.development
         self.registry = yaml.safe_load((self.repo / "configs/stage2/tasks.yaml").read_text())
-        self.git = get_git_metadata(self.repo)
-        self.git.pop("remote", None)
-        self.code = config_hash(
-            {str(p.relative_to(self.repo)): sha256_file(p) for p in sorted((self.repo / "src/sanvia").rglob("*.py"))}, 64
-        )
         self.environment = dict(
             python=platform.python_version(),
             packages={
@@ -192,6 +194,7 @@ class Benchmark:
             seed=cfg["split_seed"],
             fraction=cfg["validation_fraction"],
             target=self.snapshot.data.dataset_manifest_hash,
+            accepted_target=cfg.get("accepted_target"),
         )
         self.audit_dir = self.out / "audit" if cfg.get("synthetic") else output / "audits" / config_hash(policy, 24)
         self.audit_id = None
@@ -200,7 +203,9 @@ class Benchmark:
     def provenance(self):
         return dict(
             config=self.cfg,
-            stage1_baselines=self.snapshot.baselines,
+            historical_stage1_runs=self.snapshot.baselines,
+            target_review=self.target.review if self.target else None,
+            target_directory=self.target.directory if self.target else None,
             verified_stage1=self.verified_stage1,
             audit_directory=self.audit_dir,
             audit_id=self.audit_id,
@@ -224,6 +229,8 @@ class Benchmark:
         )
 
     def _prepare(self):
+        if self.target:
+            self.target.verify(self.cfg.get("accepted_target"))
         if self.data is not None:
             for name, record in self.data.items():
                 adapter = adapter_for(name, self.cfg["sources"][name])
@@ -361,6 +368,8 @@ class Benchmark:
             source_order=self.cfg["enabled_sources"],
             sources={s: d["fingerprint"] for s, d in self.data.items()},
             target_split=self.snapshot.data.split_id,
+            target_manifest=self.snapshot.data.dataset_manifest_hash,
+            target_id=self.cfg.get("accepted_target"),
             weights_identifier=weights_metadata(spec)["weights_identifier"] if self.cfg["pretrained"] else "smoke_random",
         )
 
@@ -448,6 +457,9 @@ class Benchmark:
 
     def execute(self, action: str, resume=True):
         with self.lock:
+            if action == "review-target":
+                require(self.mode == "audit" and self.target is not None, "Target review requires real AUDIT mode")
+                return self.target.directory
             if action not in {"audit", "prepare"}:
                 require(self.mode != "audit", "AUDIT does not run training or selection")
                 if self.mode in {"pilot", "full"}:

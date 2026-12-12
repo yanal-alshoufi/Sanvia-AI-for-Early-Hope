@@ -300,13 +300,15 @@ def test_raster_range_cache_and_geometry(tmp_path, suffix):
         pixels(path)
 
 
-def test_audit_review_across_sessions(releases, tmp_path, monkeypatch):
+def test_audit_review_across_sessions(releases, tmp_path, conflicted):
     from sanvia.stage2.pipeline import Benchmark
-    from sanvia.stage2.synthetic import smoke_inputs
 
-    snap = smoke_inputs(tmp_path / "target", ROOT, {})
-    monkeypatch.setattr("sanvia.stage2.pipeline.read_snapshot", lambda *args: snap)
-    releases.update(output=str(tmp_path / "private"), stage1_reference=None)
+    releases.update(conflicted)
+    review = Benchmark(ROOT, releases, "cpu")
+    with pytest.raises(ValueError, match="accepted_target"):
+        review.execute("audit")
+    assert not review.audit_dir.exists()
+    releases["accepted_target"] = review.target.review["target_id"]
     audit = Benchmark(ROOT, releases, "cpu")
     audit.execute("audit")
     with pytest.raises(ValueError, match="AUDIT"):

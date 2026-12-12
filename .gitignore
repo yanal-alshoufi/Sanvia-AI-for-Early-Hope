@@ -55,3 +55,7 @@ Sanvia_Domain_Adabtion_Datasets/
 *.npz
 **/audit/
 *.private.yaml
+
+# Private Stage 2 target snapshots and blocked attempts
+**/target_integrity/
+**/audits/

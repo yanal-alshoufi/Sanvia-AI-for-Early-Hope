@@ -65,6 +65,10 @@ def compare(rows: list[dict], pair: list[str], seeds: list[int], cfg: dict, out:
         len(rows) == len(index) and set(index) == {(b, s, a) for b in pair for s in seeds for a in ARMS},
         "Incomplete or repeated paired experiment matrix",
     )
+    require(
+        len({(r["identity"]["target_split"], r["identity"]["target_manifest"], r["identity"]["target_id"]) for r in rows}) == 1,
+        "Mixed target snapshots in comparison",
+    )
     records = []
     per_class = []
     intervals = {}
