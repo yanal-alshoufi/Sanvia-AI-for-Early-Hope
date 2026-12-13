@@ -30,11 +30,11 @@ For GPU execution, install the PyTorch and torchvision build appropriate for you
 
 Open [the Stage 2 notebook](../notebooks/Sanvia_Stage2_Domain_Adaptation.ipynb) from `stage2-domain-adaptation` in a CPU runtime. Run sections 1–4. Leave `MODE="AUDIT"`, `START_TRAINING=False`, `ACCEPTED_TARGET=None` and `ACCEPTED_AUDIT=None`. Stop for [clean target review](#clean-target-review) before running sections 5–8. The normal Drive mount follows the existing shortcut. Keep reports, image correspondence, aliases and notebook outputs private. No second account mount or dataset download is needed.
 
-Section 1 uses a clean feature checkout, fast-forwards it if possible and never resets edits. If another branch has uncommitted work, keep it intact and set `SANVIA_STAGE2_REPO` to a separate clean checkout. Confirm the printed revision. Section 2 installs the editable package, including readers for XLS and XLSX plus test-only xlwt for preflight. Section 3 exposes the paths and an optional private YAML override. Defaults are relative to `/content/drive/MyDrive`.
+Section 1 uses a clean feature checkout, fast-forwards it if possible and never resets edits. If another branch has uncommitted work, keep it intact and set `SANVIA_STAGE2_REPO` to a separate clean checkout. Confirm the printed revision. Section 2 installs the editable package, including readers for XLS and XLSX plus test-only xlwt for preflight. Section 3 exposes the paths and an optional private YAML override. The default code checkout is temporary. The datasets and persistent outputs below are relative to `/content/drive/MyDrive`.
 
 | Input | Location |
 |---|---|
-| Checkout | `SANVIA` |
+| Checkout | `/content/SANVIA_Stage2_Clean` |
 | Stage 1 reports, manifests, splits, preprocessing and checkpoints | `VnDir_Mammo/sanvia_outputs` |
 | VinDr images | `VnDir_Mammo/images/images_png` |
 | Shared source shortcut | `Sanvia_Domain_Adabtion_Datasets` |
@@ -45,7 +45,7 @@ With the current branch checked out, the equivalent Colab cells are
 ```python
 from google.colab import drive
 drive.mount("/content/drive")
-%cd /content/drive/MyDrive/SANVIA
+%cd /content/SANVIA_Stage2_Clean
 !git branch --show-current
 !git rev-parse HEAD
 %pip install -q -e ".[stage2,dev]"
@@ -87,7 +87,16 @@ Section 4 derives a private candidate under `<output>/target_integrity/vindr-cle
 3. Reconcile `exclusions.json` with `assignments.json` and `final_sample_manifest.csv`. Verify all 35 expected development studies have been removed and the official 2,000 samples are unchanged. Record **exact** counts from `review.json → summary → retained` for each partition. Whole-study exclusions can remove additional unaffected samples. Check `dataset_manifest.json` for the derived split ID, dataset ID, manifest hash and parent lineage.
 4. Verify zero failures and zero retained candidate groups. `development_integrity.json` covers the retained projections. Equal file hashes, shape-aware decoded grayscale hashes or 64-bit difference hashes within or across development partitions block publication. A difference hash can be a false positive. Investigate every candidate. A failed attempt has a private `attempt-*/blocked.json` and any available diagnostic reports. Restore damaged inputs from the verified archive or resolve the issue through a documented new version. Never edit the archive, relax a guard or fabricate an acceptance ID.
 5. Check `fitted_preprocessing.json`. Only retained training observations contribute to the global intensity window when configured, age median and scaling (once per study when enabled), and masked class weights. Dtype scaling has no learned window. The clean fits apply unchanged to validation and all three arms.
-6. If all checks agree, copy the full `target_id` from the candidate's `review.json` into `ACCEPTED_TARGET` in section 3. Rerun sections 3–4 to regenerate the candidate independently and check its file hashes against the saved bundle. Then run sections 5–8 with training disabled. Preserve this target ID for all subsequent runs. The separate source audit ID only becomes available after successful source checks. A changed target invalidates source audit reuse. Keep inputs immutable within a session. Reopening rechecks the development images and may take time on Drive.
+6. If all checks agree, copy the full `target_id` from the candidate's `review.json` into `ACCEPTED_TARGET` in section 3. Rerun sections 3–4 to verify and reuse the exact reviewed bundle. Then run sections 5–8 with training disabled. Preserve this target ID for all subsequent runs. The separate source audit ID only becomes available after successful source checks. A changed target invalidates source audit reuse. Keep inputs immutable within a session.
+
+### Reusing a target review on Drive
+
+- **Already running 5a10d6c** — Let section 4 finish. Preserve the full successful review directory. After private review, open the updated notebook in a fresh runtime, set the same output and input roots and paste the original `target_id` into `ACCEPTED_TARGET` before section 4. The earlier scanner can supply a completed review only. It cannot supply an interrupted scan checkpoint. Section 3 lists saved candidates without selecting one.
+- **First scan** — Three threads read development projections concurrently. Progress and estimated time appear every 128 files. Set `TARGET_WORKERS` (`target_workers` in YAML) between 1 and 8. Reduce it if memory or Drive throttling becomes an issue. Throughput depends on Drive, image sizes and CPU. No GPU is required.
+- **Interrupted scan** — Leave both IDs unset and rerun with the same code, inputs and output. Private batches under `target_integrity/vindr-clean-v1/partial/` store checksummed metadata, including pixel fingerprints. Before reusing a completed batch the scanner checks the current bytes against the original SHA-256. It decodes unfinished projections and repeats candidate screening. A partial scan cannot authorize an audit or training.
+- **Reviewed snapshot** — Set `accepted_target` in YAML or `ACCEPTED_TARGET` in section 3. The reader checks the review ID, all file digests, compatible scanner code, historical artifacts and original assignments. It reconstructs the exclusions and checks all duplicate groups against the reviewed evidence. It reuses the pinned intensity window, recomputes label weights and age parameters, and requires identical output fingerprints. The original scanner commit stays in the review. Current execution code and verification mode are recorded separately. Source auditing and its independent acceptance gate remain in force.
+- **Live images** — Reopening checks retained paths and file sizes and rehashes all excluded development projections. Counts of verified projections in the review refer to the initial scan. A same-size replacement of a retained PNG can pass this early metadata check. Training and validation hash the bytes every time the image is read and decode that exact buffer only after a match. A changed image stops loading before use. No test image is opened. Drive metadata, original checkpoints and external source verification can still take time.
+- **Full independent rescan** — In AUDIT clear both IDs and set `FRESH_TARGET_SCAN=True` (`fresh_target_scan: true` in YAML). This bypasses partial results, reads development files again and verifies the new evidence. Restore False before accepting. Resolve any disagreement with the original release before proceeding. Never edit an existing review to make it pass.
 
 ### Source linkage and review
 
@@ -136,7 +145,7 @@ sources:
 
 At the default 8 × 2 effective batch, FULL draws 128 warm-up and 1,024 trainable examples per source. This is a fixed comparison budget. It gives less than one trainable pass when the accepted training population exceeds 1,024 and repeated passes for small sources. Review actual `trainable_passes`, class coverage, pilot memory, throughput and validation behavior. For a separately preregistered exposure study, set per-source quotas to `ceil(desired_passes * n_train / effective_batch)` under `source_training.quotas` and give the study a separate name. Both arms share these quotas. Retain the primary settings for the original comparison. A pilot cannot establish convergence.
 
-For the pilot, rerun sections 1–9 on GPU with the reviewed ID, `MODE="PILOT"` and `START_TRAINING=True`. For the frozen full protocol set `MODE="FULL"` and run sections 1–20. Training checks the configurable GPU and storage minima. They are lower bounds. Reserve additional space for all optimizer checkpoints, model exports and cached resolutions. No pilot or smoke handoff is eligible. The fresh ImageNet tensor digest is checked across arms and restarts for each backbone and seed.
+For the pilot, rerun sections 1–9 on GPU with both reviewed IDs, `MODE="PILOT"` and `START_TRAINING=True`. For the frozen full protocol set `MODE="FULL"` and run sections 1–20. Training checks the configurable GPU and storage minima. They are lower bounds. Reserve additional space for all optimizer checkpoints, model exports and cached resolutions. No pilot or smoke handoff is eligible. The fresh ImageNet tensor digest is checked across arms and restarts for each backbone and seed.
 
 ### Supervision and preprocessing
 

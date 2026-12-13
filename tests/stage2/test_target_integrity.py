@@ -135,3 +135,81 @@ def test_prevent_stage1_output_overlap(tmp_path):
     with pytest.raises(ValueError, match="separate"):
         Benchmark(ROOT, dict(output=str(tmp_path / "archive" / "nested"), stage1_output=str(tmp_path)), "cpu")
     assert not (tmp_path / "archive").exists()
+
+
+def test_pinned_target_skips_retained_reads_and_checks_bytes_on_use(conflicted, monkeypatch):
+    from sanvia.data.pipeline import make_dataloaders
+    from sanvia.models.backbone_factory import get_backbone_spec
+    from sanvia.stage2 import target_integrity
+
+    first = Benchmark(ROOT, conflicted, "cpu")
+    target = first.target
+    pinned = dict(conflicted, accepted_target=target.review["target_id"])
+    files = {Path(conflicted["vindr_images"]) / rel for rel in target.development}
+    before = tree(target.directory)
+    opened = set()
+    opener = io.open
+
+    def watch(path, *args, **kwargs):
+        if isinstance(path, (str, Path)) and Path(path) in files:
+            opened.add(Path(path))
+        return opener(path, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", watch)
+    monkeypatch.setattr(target_integrity, "inspect_file", lambda *_: pytest.fail("decoded twice"))
+    # A new runtime reuses the original scanner's authenticated bundle.
+    monkeypatch.setattr(target_integrity, "ORIGINAL_CODE", first.code)
+    restored = target_integrity.review_target(ROOT, dict(first.cfg, **pinned), "next-source", "next-commit")
+    assert not opened and restored.review == target.review and tree(target.directory) == before
+    snap = restored.snapshot
+    train, val = make_dataloaders(snap.data, get_backbone_spec(snap.config, snap.selected[0]), snap.config)
+    for loader in (train, val):
+        frame = loader.dataset.m
+        loader.dataset[0]
+        assert Path(frame.cc_image_path[0]) in opened
+        file = Path(frame.mlo_image_path[0])
+        original = file.read_bytes()
+        file.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        with pytest.raises(ValueError, match="SHA-256 changed"):
+            loader.dataset[0]
+        file.write_bytes(original)
+    Path(frame.cc_image_path[0]).write_bytes(b"truncated")
+    with pytest.raises(ValueError, match="verification failed"):
+        Benchmark(ROOT, pinned, "cpu")
+
+
+def test_partial_resume_requires_matching_bytes_and_worker_count_is_irrelevant(conflicted, monkeypatch):
+    from sanvia.stage2 import target_integrity
+
+    monkeypatch.setattr(target_integrity, "CHUNK", 16)
+    original = target_integrity.inspect_file
+    inspected = []
+
+    def interrupted(path):
+        if len(inspected) == 25:
+            raise KeyboardInterrupt
+        inspected.append(path)
+        return original(path)
+
+    monkeypatch.setattr(target_integrity, "inspect_file", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        Benchmark(ROOT, dict(conflicted, target_workers=1), "cpu")
+    base = Path(conflicted["output"]) / "target_integrity" / VERSION
+    assert not list(base.glob("*/review.json"))
+    cached = {k for chunk in base.glob("partial/*/*.json") for k in load_json(chunk)["images"]}
+    assert cached
+    inspected.clear()
+
+    def record(path):
+        inspected.append(path)
+        return original(path)
+
+    monkeypatch.setattr(target_integrity, "inspect_file", record)
+    resumed = Benchmark(ROOT, dict(conflicted, target_workers=3), "cpu")
+    assert len(inspected) + len(cached) == len(resumed.target.development)
+    full = Benchmark(ROOT, dict(conflicted, target_workers=1, fresh_target_scan=True), "cpu")
+    assert resumed.target.review == full.target.review
+    path = Path(conflicted["vindr_images"]) / next(iter(cached))
+    path.write_bytes(b"different")
+    with pytest.raises(ValueError, match="verification failed"):
+        Benchmark(ROOT, conflicted, "cpu")

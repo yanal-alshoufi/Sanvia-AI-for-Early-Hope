@@ -51,6 +51,7 @@ class TargetManifest:
     rows: list[dict]
     references: list[dict]
     png_hashes: set[str]
+    sizes: dict[str, int]
 
 
 def read_manifest(root: Path, cfg: dict, dataset: dict) -> TargetManifest:
@@ -130,7 +131,9 @@ def read_manifest(root: Path, cfg: dict, dataset: dict) -> TargetManifest:
                 )
             rows.append(row)
     require(len({r["sample_id"] for r in rows}) == len(rows), "Repeated target sample")
-    return TargetManifest(study_partitions, rows, references, set(index.sha256.str.lower()))
+    return TargetManifest(
+        study_partitions, rows, references, set(index.sha256.str.lower()), index.file_size.astype(int).to_dict()
+    )
 
 
 def enforce_split_integrity(references: list[dict]) -> None:
@@ -172,8 +175,8 @@ def read_target(
     return historical_fit(root, cfg, dataset, manifest.rows, paths), manifest.png_hashes
 
 
-def fit_target(cfg, dataset, rows, paths, age_report) -> TrainingData:
-    """Fit all learned target parameters anew, exclusively from the supplied training subset."""
+def fit_target(cfg, dataset, rows, paths, age_report, *, reviewed_window=None) -> TrainingData:
+    """Fit on train only. An authenticated replay may restore its previously fitted intensity window."""
     rows = [r for r in rows if r["final_split"] != "official_test"]
     require(bool(rows), "No retained development samples")
     frame = pd.DataFrame(rows)
@@ -196,7 +199,10 @@ def fit_target(cfg, dataset, rows, paths, age_report) -> TrainingData:
     train, val = [frame[frame.final_split == p].reset_index(drop=True) for p in ("train", "validation")]
     norm_cfg = cfg["data"]["normalization"]
     normalizer = IntensityNormalizer()
-    if norm_cfg["strategy"] == "global_window":
+    if reviewed_window is not None:
+        normalizer = IntensityNormalizer.from_dict(reviewed_window)
+        require(normalizer.strategy == norm_cfg["strategy"], "Reviewed normalization strategy changed")
+    elif norm_cfg["strategy"] == "global_window":
         normalizer = fit_global_window(
             pd.concat([train.cc_image_path, train.mlo_image_path]).tolist(), norm_cfg, cfg["project"]["seed"]
         )
@@ -222,9 +228,16 @@ def fit_target(cfg, dataset, rows, paths, age_report) -> TrainingData:
     )
 
 
-def historical_fit(root, cfg, dataset, rows, paths):
-    td = fit_target(cfg, dataset, rows, paths, load_json(root / "splits/age_report.json"))
+def historical_fit(root, cfg, dataset, rows, paths, *, reviewed=False):
     fitted = load_json(root / "preprocessing/fitted_preprocessing.json")
+    td = fit_target(
+        cfg,
+        dataset,
+        rows,
+        paths,
+        load_json(root / "splits/age_report.json"),
+        reviewed_window=fitted["normalizer"] if reviewed else None,
+    )
     require(td.normalizer.to_dict() == fitted["normalizer"], "Stage 1 normalizer differs from the original train-only fit")
     require(td.age_enabled == bool(fitted["age_processor"]), "Inconsistent age artifacts")
     if td.age_enabled:

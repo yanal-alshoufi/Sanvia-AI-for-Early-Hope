@@ -275,6 +275,7 @@ def make_training_data(
 def make_dataloaders(td: TrainingData, spec: BackboneSpec, cfg: Mapping[str, Any]) -> tuple[DataLoader, DataLoader]:
     """Train loader with augmentation, deterministic Validation loader. No Test loader exists in Stage 1."""
     pre = PNGPreprocessor(spec.input_size, td.normalizer, cfg["data"]["preprocessing"])
+    pre.expected_hashes = td.extras.get("verified_png_hashes")
     aug_cfg = cfg["data"]["augmentation"]
     augmenter = PairedAugmenter(aug_cfg) if aug_cfg["enabled"] else None
     age_tr = age_features_for(td.train_df, td.age_processor) if td.age_enabled else None

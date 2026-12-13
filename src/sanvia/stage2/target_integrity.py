@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import csv
 import logging
+import re
 import shutil
 import tempfile
+import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +37,45 @@ from sanvia.utils.io import load_json, save_json, sha256_file
 VERSION = "vindr-clean-v1"
 PARTITIONS = ("train", "validation", "official_test")
 LOG = logging.getLogger(__name__)
+# Compatible scanner in the first public vindr-clean-v1 release (5a10d6c).
+ORIGINAL_CODE = "cd0aa64ae52d63b01f6c7130ef3c784234c17729afe533feb0fa817921c38ea1"
+CHUNK = 128
+BUNDLE_FILES = {
+    "assignments.json",
+    "dataset_manifest.json",
+    "development_integrity.json",
+    "duplicate_conflicts.json",
+    "exclusions.json",
+    "final_sample_manifest.csv",
+    "fitted_preprocessing.json",
+    "historical_stage1.json",
+}
+
+
+def verify_files(directory, review):
+    require(set(review["files"]) == BUNDLE_FILES, "Incomplete target bundle")
+    for name, digest in review["files"].items():
+        path = directory / name
+        require(not path.is_symlink() and path.is_file() and sha256_file(path) == digest, f"Derived target file changed: {name}")
+
+
+def pinned_review(base, accepted, code):
+    require(isinstance(accepted, str) and re.fullmatch("[0-9a-f]{64}", accepted), "Target identity changed or malformed")
+    directory = base / accepted
+    require(
+        directory.resolve() == directory and directory.is_dir(),
+        "Reviewed target missing. Repeat review-target without accepted_target.",
+    )
+    review = load_json(directory / "review.json")
+    identity = review.pop("target_id")
+    require(identity == accepted == config_hash(review, 64), "Target review changed")
+    provenance = review["provenance"]
+    require(
+        provenance["policy"] == VERSION and provenance["code"] in {code, ORIGINAL_CODE},
+        "Unrecognised scanner version. Run review-target without accepted_target.",
+    )
+    verify_files(directory, review)
+    return directory, provenance
 
 
 @dataclass
@@ -48,8 +90,7 @@ class ReviewedTarget:
         require(accepted, "Run review-target and set accepted_target to the reviewed target_id before source auditing")
         require(accepted == self.review["target_id"], "Target identity changed. Review the derived snapshot again.")
         require(load_json(self.directory / "review.json") == self.review, "Target review changed")
-        for name, digest in self.review["files"].items():
-            require(sha256_file(self.directory / name) == digest, f"Derived target file changed: {name}")
+        verify_files(self.directory, self.review)
 
 
 def check_output(cfg):
@@ -86,7 +127,82 @@ def duplicates(refs, key):
     return {value: group for value, group in sorted(groups.items()) if len(group) > 1}
 
 
-def scan(manifest: TargetManifest, images: Path, out: Path, provenance: dict):
+def _inspect(ref, images, sizes, excluded, pinned, previous):
+    rel = ref["relative_path"]
+    try:
+        path = development_path(images, ref)
+        if ref["study_id"] in excluded:
+            info = {"sha256": sha256_file(path)}
+        elif pinned is not None:
+            # Metadata is only an early drift check. The loader hashes the actual
+            # bytes before every use, including changes that preserve file size.
+            require(path.is_file() and path.stat().st_size == sizes[rel], "Missing or resized development image")
+            info = pinned[rel]
+        elif rel in previous:
+            # Partial results have no reviewer pin. Recheck bytes before reusing pixel hashes.
+            info = previous[rel]
+            require(info["sha256"] == sha256_file(path), "SHA-256 mismatch on resume")
+        else:
+            info = inspect_file(path)
+        if info["sha256"] != ref["sha256"]:
+            return None, info, "SHA-256 mismatch"
+        return str(path), info, None
+    except (ValueError, OSError, RuntimeError, Image.DecompressionBombError) as exc:
+        return None, None, str(exc)
+
+
+def _scan_development(manifest, images, excluded, workers, checkpoint, pinned):
+    refs = [r for r in manifest.references if r["partition"] != "official_test"]
+    start = time.monotonic()
+    paths, development, errors, retained = {}, {}, [], []
+    mode = "Reviewed target metadata" if pinned is not None else "Development image audit"
+    LOG.info("%s: %d projections, %d workers", mode, len(refs), workers)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for offset in range(0, len(refs), CHUNK):
+            batch = refs[offset : offset + CHUNK]
+            previous = {}
+            if checkpoint:
+                file = checkpoint / f"{offset}.json"
+                if file.is_file():
+                    saved = load_json(file)
+                    previous = saved["images"]
+                    require(
+                        saved["checksum"] == config_hash(previous, 64), "Damaged partial target scan. Set fresh_target_scan true."
+                    )
+            jobs = [pool.submit(_inspect, r, images, manifest.sizes, excluded, pinned, previous) for r in batch]
+            completed = {}
+            for ref, job in zip(batch, jobs):
+                rel = ref["relative_path"]
+                path, info, error = job.result()
+                if error:
+                    ref["verification"] = "failed"
+                    if info and ref["study_id"] in excluded:
+                        ref["observed_sha256"] = info["sha256"]
+                    errors.append(dict(relative_path=rel, error=error))
+                    continue
+                paths[rel] = path
+                ref.update(verification="verified", observed_sha256=info["sha256"])
+                if ref["study_id"] not in excluded:
+                    development[rel] = completed[rel] = info
+                    ref.update(decoded_sha256=info["decoded_sha256"], difference_hash=info["difference_hash"])
+                    retained.append(ref)
+            if checkpoint and completed != previous:
+                save_json(dict(images=completed, checksum=config_hash(completed, 64)), file)
+            done = offset + len(batch)
+            eta = (time.monotonic() - start) * (len(refs) - done) / done
+            LOG.info(
+                "%s %d/%d, cached pixels %d/%d in batch, ETA %.1f min",
+                mode,
+                done,
+                len(refs),
+                len(completed) if pinned is not None else len(previous),
+                len(batch),
+                eta / 60,
+            )
+    return paths, development, errors, retained
+
+
+def scan(manifest: TargetManifest, images: Path, out: Path, provenance: dict, *, workers=3, checkpoint=None, pinned=None):
     """Resolve known cross-partition groups once. Any remaining candidate blocks publication."""
     conflicts = {
         digest: group
@@ -104,34 +220,13 @@ def scan(manifest: TargetManifest, images: Path, out: Path, provenance: dict):
         [r for r in manifest.rows if r["study_id"] not in excluded],
         [r for r in manifest.references if r["study_id"] not in excluded],
         manifest.png_hashes,
+        manifest.sizes,
     )
     enforce_split_integrity(clean.references)
-    paths, development, errors = {}, {}, []
-    retained = []
-    for i, ref in enumerate(manifest.references):
+    for ref in manifest.references:
         if ref["partition"] == "official_test":
             ref["verification"] = "manifest_only"
-            continue
-        rel = ref["relative_path"]
-        try:
-            path = development_path(images, ref)
-            paths[rel] = str(path)
-            if ref["study_id"] in excluded:
-                observed = sha256_file(path)
-            else:
-                info = inspect_file(path)
-                development[rel] = info
-                ref.update(decoded_sha256=info["decoded_sha256"], difference_hash=info["difference_hash"])
-                retained.append(ref)
-                observed = info["sha256"]
-            ref["observed_sha256"] = observed
-            require(observed == ref["sha256"], "SHA-256 mismatch")
-            ref["verification"] = "verified"
-        except (ValueError, OSError, RuntimeError, Image.DecompressionBombError) as exc:
-            ref["verification"] = "failed"
-            errors.append(dict(relative_path=rel, error=str(exc)))
-        if (i + 1) % 500 == 0:
-            LOG.info("Processed %d target references", i + 1)
+    paths, development, errors, retained = _scan_development(manifest, images, excluded, workers, checkpoint, pinned)
     candidates = {key: duplicates(retained, key) for key in ("sha256", "decoded_sha256", "difference_hash")}
     summary = dict(
         image_references=len(manifest.references),
@@ -168,7 +263,7 @@ def scan(manifest: TargetManifest, images: Path, out: Path, provenance: dict):
     return clean, paths, development, summary
 
 
-def write_clean(out, clean, cfg, paths, root, parent):
+def write_clean(out, clean, cfg, paths, root, parent, reviewed_window=None):
     # Retain every official record, including the original test assignments. Absolute
     # Stage 1 path columns are evidence only and are never used to open an image.
     save_json(clean.studies, out / "assignments.json")
@@ -190,7 +285,10 @@ def write_clean(out, clean, cfg, paths, root, parent):
     dataset["dataset_id"] = "ds-" + config_hash(dataset, 64)
     dataset["dataset_manifest_hash"] = config_hash(dataset, 64)
     save_json(dataset, out / "dataset_manifest.json")
-    td = fit_target(cfg, dataset, clean.rows, paths, load_json(root / "splits/age_report.json"))
+    td = fit_target(cfg, dataset, clean.rows, paths, load_json(root / "splits/age_report.json"), reviewed_window=reviewed_window)
+    td.extras["verified_png_hashes"] = {
+        paths[r["relative_path"]]: r["sha256"] for r in clean.references if r["partition"] != "official_test"
+    }
     save_json(
         dict(
             fitted_on="train",
@@ -207,7 +305,7 @@ def write_clean(out, clean, cfg, paths, root, parent):
     return td
 
 
-def _derive(repo, cfg, code, commit, out):
+def _derive(repo, cfg, code, commit, out, saved):
     root, images = Path(cfg["stage1_output"]), Path(cfg["vindr_images"])
     settings, report, selected = read_selection(root)
     require(cfg.get("stage1_reference"), "Original Stage 1 reference is required")
@@ -239,8 +337,25 @@ def _derive(repo, cfg, code, commit, out):
         parent=parent,
         official_test_images_opened=False,
     )
-    clean, paths, development, summary = scan(manifest, images, out, provenance)
-    original = historical_fit(root, settings, parent, manifest.rows, paths)
+    pinned = checkpoint = window = None
+    if saved:
+        directory, prior = saved
+        # Preserve who produced the evidence. Current execution code is recorded
+        # separately in Benchmark.provenance and the source audit identity.
+        provenance.update(stage2_commit=prior["stage2_commit"], code=prior["code"])
+        require(provenance == prior, "Stage 1 provenance differs from the reviewed target")
+        pinned = load_json(directory / "development_integrity.json")
+        window = load_json(directory / "fitted_preprocessing.json")["normalizer"]
+    elif not cfg.get("fresh_target_scan"):
+        checkpoint = out.parent / "partial" / config_hash(provenance, 64)
+        require(checkpoint.resolve() == checkpoint, "Unsafe checkpoint directory")
+        checkpoint.mkdir(parents=True, exist_ok=True)
+    workers = cfg.get("target_workers", 3)
+    require(type(workers) is int and 1 <= workers <= 8, "target_workers must be between 1 and 8")
+    clean, paths, development, summary = scan(
+        manifest, images, out, provenance, workers=workers, checkpoint=checkpoint, pinned=pinned
+    )
+    original = historical_fit(root, settings, parent, manifest.rows, paths, reviewed=bool(saved))
     history = historical_snapshot(root, settings, report, selected, original, manifest.png_hashes)
     reference = yaml.safe_load((repo / "configs/stage2" / cfg["stage1_reference"]).read_text())
     verified = verify_reference(history, root, reference)
@@ -256,7 +371,7 @@ def _derive(repo, cfg, code, commit, out):
         ),
         out / "historical_stage1.json",
     )
-    td = write_clean(out, clean, settings, paths, root, parent)
+    td = write_clean(out, clean, settings, paths, root, parent, window)
     if cfg["pair_override"]:
         selected = cfg["pair_override"]
         require(
@@ -281,7 +396,7 @@ def _derive(repo, cfg, code, commit, out):
 
 
 def review_target(repo: Path, cfg: dict, code: str, commit: str) -> ReviewedTarget:
-    """Regenerate independently on every open. Never repair or overwrite a reviewed artifact."""
+    """Replay pinned evidence or scan development files. Never overwrite reviewed artifacts."""
     check_output(cfg)
     base = Path(cfg["output"]).resolve() / "target_integrity" / VERSION
     require(base.resolve() == base, "Target output cannot be a symlink")
@@ -289,10 +404,12 @@ def review_target(repo: Path, cfg: dict, code: str, commit: str) -> ReviewedTarg
     accepted = cfg.get("accepted_target")
     require(accepted or cfg["mode"] == "audit", "Run review-target in AUDIT and set accepted_target first")
     with FileLock(base / ".writer.lock", timeout=0):
+        require(not (accepted and cfg.get("fresh_target_scan")), "Clear accepted_target for a fresh scan")
+        saved = pinned_review(base, accepted, code) if accepted else None
         # Keep failed attempts private for diagnosis. Only complete bundles get a content ID.
         out = Path(tempfile.mkdtemp(prefix="attempt-", dir=base))
         try:
-            result = _derive(repo, cfg, code, commit, out)
+            result = _derive(repo, cfg, code, commit, out, saved)
         except Exception as exc:
             save_json(dict(blocked=True, error=str(exc)), out / "blocked.json")
             raise ValueError(f"Target blocked. Inspect {out}. {exc}") from exc

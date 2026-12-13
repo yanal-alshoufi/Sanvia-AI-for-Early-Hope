@@ -205,6 +205,11 @@ class Benchmark:
             config=self.cfg,
             historical_stage1_runs=self.snapshot.baselines,
             target_review=self.target.review if self.target else None,
+            target_verification=(
+                "pinned evidence + retained SHA-256 at use" if self.cfg.get("accepted_target") else "development scan"
+            )
+            if self.target
+            else None,
             target_directory=self.target.directory if self.target else None,
             verified_stage1=self.verified_stage1,
             audit_directory=self.audit_dir,

@@ -2,6 +2,18 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Faster target review and reuse
+
+The follow-up to `5a10d6c` keeps the `vindr-clean-v1` schema and accepts a completed, explicitly reviewed snapshot from that scanner. This [reopening procedure](stage2.md#reusing-a-target-review-on-drive) supersedes earlier instructions to rerun the full development scan in every session. No private snapshots, models or scans were committed.
+
+1. Initial review uses three workers by default and writes checksummed partial pixel results in deterministic batches of 128. An unaccepted restart verifies current bytes before reusing prior pixel hashes. Clearing both IDs and setting `FRESH_TARGET_SCAN=True` requests a complete independent scan.
+2. An accepted target ID authenticates the saved review and every derived file. Reopening rechecks Stage 1 evidence, assignments, duplicate groups, exclusions, retained file paths and sizes, and the SHA-256 of excluded projections. The saved verification counts refer to the original scan. The reader restores its authenticated intensity window and recomputes age and class parameters.
+3. A same-size change to a retained PNG is detected when the image is loaded. Both training and validation verify SHA-256 before decoding the same bytes. The shared PNG loader uses this check for the reviewed Stage 2 target. The original Stage 1 loading path and archived results remain unchanged. External sources retain their separate audit and byte checks.
+
+All 127 CPU tests passed with seven third-party deprecation warnings. Tests covered interrupted scan recovery, worker-count independence, zero retained PNG reads on reviewed reopening, detection of same-size replacements on use and changed files on partial resume. Compile, Ruff lint and formatting, notebook validation, 20 SMOKE code cells and CLI re-entry passed.
+
+A local synthetic notebook run exercised the updated first scan, reopened a saved bundle from the previous scanner under its original target ID, and audited all three generated raster releases with training disabled. No hosted Colab throughput or real-data acceptance has been measured.
+
 ## Target integrity remediation
 
 Starting point `239d8ed281e343add34410750be14cb207fc37a5` on `stage2-domain-adaptation`. **Real-data verification and acceptance remain open.** The private Stage 1 manifests and preprocessing files were unavailable to this checkout. No official VinDr test images were accessed. No real target or source models were trained.

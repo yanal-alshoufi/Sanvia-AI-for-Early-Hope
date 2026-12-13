@@ -131,9 +131,14 @@ class PNGPreprocessor:
         self.mean, self.std = pre_cfg["imagenet_mean"], pre_cfg["imagenet_std"]
         self.interpolation, self.antialias, self.pad_value = pre_cfg["interpolation"], pre_cfg["antialias"], pre_cfg["pad_value"]
 
+        self.expected_hashes: dict[str, str] | None = None
+
     def load_letterboxed(self, path: Path) -> torch.Tensor:
         """Load PNG, scale intensities to [0, 1], letterbox to ``[1, S, S]``."""
-        array, _ = load_png_array(Path(path))
+        if self.expected_hashes is None:
+            array, _ = load_png_array(Path(path))
+        else:
+            array, _ = load_png_array(Path(path), expected_sha256=self.expected_hashes[str(path)])
         x = torch.from_numpy(self.normalizer(array)).unsqueeze(0)
         boxed, _ = letterbox(x, self.input_size, self.interpolation, self.antialias, self.pad_value)
         return boxed

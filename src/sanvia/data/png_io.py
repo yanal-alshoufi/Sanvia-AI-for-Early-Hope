@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import struct
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,10 @@ def read_png_header(path: Path) -> dict[str, Any]:
     """Parse IHDR (width, height, bit depth, colour type) without decoding pixel data."""
     with open(path, "rb") as fh:
         head = fh.read(29)
+    return _parse_header(head, path)
+
+
+def _parse_header(head: bytes, path: Path) -> dict[str, Any]:
     if len(head) < 29 or head[:8] != PNG_SIGNATURE:
         raise PNGFormatError(f"Not a valid PNG file: {path}")
     _, chunk_type = struct.unpack(">I4s", head[8:16])
@@ -39,13 +45,24 @@ def read_png_header(path: Path) -> dict[str, Any]:
     }
 
 
-def load_png_array(path: Path) -> tuple[np.ndarray, dict[str, Any]]:
+def load_png_array(path: Path, *, expected_sha256: str | None = None) -> tuple[np.ndarray, dict[str, Any]]:
     """Load a PNG as a 2-D ``uint8`` or ``uint16`` array, preserving the encoded bit depth.
 
     Three-channel files are reduced to one channel only if all channels are identical;
     otherwise ``PNGFormatError`` is raised. Palette, alpha and 16-bit multi-channel PNGs are rejected.
     """
-    header = read_png_header(path)
+    if expected_sha256 is None:
+        header = read_png_header(path)
+        source = path
+    else:
+        # Stage 2 decodes exactly the buffer it verified, with no second Drive read.
+        if path.resolve() != path:
+            raise PNGFormatError("Symlinked target image paths are prohibited")
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != expected_sha256:
+            raise PNGFormatError("Target image SHA-256 changed since review")
+        header = _parse_header(content[:29], path)
+        source = BytesIO(content)
     color_type, bit_depth = header["color_type"], header["bit_depth"]
     if color_type == 3:
         raise PNGFormatError(f"Palette PNG is not supported: {path}")
@@ -55,7 +72,7 @@ def load_png_array(path: Path) -> tuple[np.ndarray, dict[str, Any]]:
         raise PNGFormatError(f"Unsupported PNG bit depth {bit_depth}: {path}")
     if color_type == 2 and bit_depth == 16:
         raise PNGFormatError(f"16-bit RGB PNG would lose bit depth in Pillow: {path}")
-    with Image.open(path) as image:
+    with Image.open(source) as image:
         image.load()
         mode = image.mode
         array = np.asarray(image)

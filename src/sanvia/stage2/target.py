@@ -74,6 +74,8 @@ def train_target(
     probe_epochs: int = 0,
 ) -> dict:
     td = snapshot.data
+    if identity.get("target_id"):
+        require(td.extras.get("verified_png_hashes"), "Reviewed target requires checked image loading")
     cfg = copy.deepcopy(snapshot.config)
     cfg["training"]["seed"] = seed
     t = cfg["training"]
