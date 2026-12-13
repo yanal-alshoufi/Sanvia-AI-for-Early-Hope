@@ -287,7 +287,14 @@ class Benchmark:
             self.data = data
         else:
             require(self.mode in {"audit", "smoke"}, "A new source snapshot requires mode AUDIT. Run audit on CPU first.")
-            self.data = audit_sources(self.cfg, self.registry, self.audit_dir, self.snapshot.png_hashes, self.development)
+            self.data = audit_sources(
+                self.cfg,
+                self.registry,
+                self.audit_dir,
+                self.snapshot.png_hashes,
+                self.development,
+                reviewed_groups=self.target.reviewed_groups(self.cfg["accepted_target"]) if self.target else None,
+            )
             save_json({s: d["fingerprint"] for s, d in self.data.items()}, marker)
         self.audit_id = config_hash(dict(directory=self.audit_dir.name, manifest=load_json(marker)), 64)
         save_json(dict(audit_id=self.audit_id, budget=self.budget_review()), self.out / "review.json")

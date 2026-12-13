@@ -104,7 +104,7 @@ def test_changed_quarantined_or_retained_file_blocks_publication(conflicted, pre
     assert len(report["conflicts"]) == 3 and len(report["errors"]) == 1
 
 
-def test_reencoded_pixels_block_and_invalid_hash_rejected(conflicted, prepared, tmp_path):
+def test_reencoded_pixels_quarantined_and_invalid_hash_rejected(conflicted, prepared, tmp_path):
     paths, cfg = prepared["paths"], prepared["cfg"]
     parent = load_json(paths.manifests_dir / "dataset_manifest.json")
     source = Path(prepared["td"].train_df.cc_image_path.iloc[6])
@@ -126,9 +126,13 @@ def test_reencoded_pixels_block_and_invalid_hash_rejected(conflicted, prepared, 
                 read_manifest(paths.output_dir, cfg, parent)
         else:
             manifest = read_manifest(paths.output_dir, cfg, parent)
-            with pytest.raises(ValueError, match="Unresolved"):
-                scan(manifest, paths.images_dir, tmp_path, {})
-            assert load_json(tmp_path / "duplicate_conflicts.json")["retained_candidates"]["decoded_sha256"]
+            clean, _, _, summary = scan(manifest, paths.images_dir, tmp_path, {})
+            report = load_json(tmp_path / "duplicate_conflicts.json")
+            assert report["secondary_screen"]["candidate_groups"]["decoded_sha256"]
+            assert not report["retained_candidates"]["decoded_sha256"]
+            assert summary["secondary_screen"]["additional_studies"] == 2
+            removed = {r["study_id"] for r in manifest.references if r["image_id"] in {source.stem, other.stem}}
+            assert len(removed) == 2 and not removed.intersection(clean.studies)
 
 
 def test_prevent_stage1_output_overlap(tmp_path):
@@ -158,8 +162,9 @@ def test_pinned_target_skips_retained_reads_and_checks_bytes_on_use(conflicted, 
     monkeypatch.setattr(io, "open", watch)
     monkeypatch.setattr(target_integrity, "inspect_file", lambda *_: pytest.fail("decoded twice"))
     # A new runtime reuses the original scanner's authenticated bundle.
-    monkeypatch.setattr(target_integrity, "ORIGINAL_CODE", first.code)
-    restored = target_integrity.review_target(ROOT, dict(first.cfg, **pinned), "next-source", "next-commit")
+    with pytest.raises(ValueError, match="Unrecognised scanner"):
+        target_integrity.review_target(ROOT, dict(first.cfg, **pinned), "unknown-source", "next-commit")
+    restored = target_integrity.review_target(ROOT, dict(first.cfg, **pinned), first.code, "next-commit")
     assert not opened and restored.review == target.review and tree(target.directory) == before
     snap = restored.snapshot
     train, val = make_dataloaders(snap.data, get_backbone_spec(snap.config, snap.selected[0]), snap.config)
@@ -213,3 +218,123 @@ def test_partial_resume_requires_matching_bytes_and_worker_count_is_irrelevant(c
     path.write_bytes(b"different")
     with pytest.raises(ValueError, match="verification failed"):
         Benchmark(ROOT, conflicted, "cpu")
+
+
+def test_image_or_study_id_must_differ_for_every_pair():
+    from sanvia.stage2.target_integrity import retention_decisions
+
+    one = dict(image_id="a", study_id="a", partition="train")
+    two = dict(one, image_id="b")
+    three = dict(one, study_id="b")
+    other = dict(three, partition="validation")
+    groups = dict(
+        image=[one, two], study=[one, three], both=[two, three], repeated=[one, two, three, one], cross=[one, two, other]
+    )
+    decisions = retention_decisions(dict(sha256=groups, decoded_sha256=groups, difference_hash=groups))
+    for kind in ("sha256", "decoded_sha256"):
+        assert all(decisions[kind][k]["action"] == "retain_distinct_ids" for k in ("image", "study", "both"))
+        assert decisions[kind]["cross"]["action"] == "block_cross_split_match"
+    for mapping in decisions.values():
+        assert mapping["repeated"]["action"] == "block_repeated_identity"
+    assert decisions["difference_hash"]["cross"]["action"] == "screened_cross_split_similarity"
+
+
+@pytest.mark.parametrize("conflicted", ["distinct_ids"], indirect=True)
+def test_v1_pixel_checkpoint_reused_read_only_and_same_identity_blocks(conflicted, prepared, monkeypatch, tmp_path):
+    from sanvia.stage2 import target_integrity as ti
+    from sanvia.utils.config import config_hash
+    from sanvia.utils.io import save_json
+
+    first = Benchmark(ROOT, conflicted, "cpu")
+    cfg = dict(conflicted, output=str(tmp_path / "second"))
+    prior = dict(
+        first.target.review["provenance"], policy=ti.LEGACY_VERSION, stage2_commit=ti.PREVIOUS_COMMIT, code=ti.PREVIOUS_CODE
+    )
+    previous = Path(cfg["output"]) / "target_integrity" / ti.LEGACY_VERSION / "partial" / config_hash(prior, 64)
+    info = first.development
+    save_json(dict(images=info, checksum=config_hash(info, 64)), previous / "0.json")
+    before = tree(previous)
+    with monkeypatch.context() as patch:
+        patch.setattr(ti, "inspect_file", lambda *_: pytest.fail("lost compatible v1 pixel checks"))
+        reopened = Benchmark(ROOT, cfg, "cpu")
+    assert first.target.review == reopened.target.review and tree(previous) == before
+
+    paths = prepared["paths"]
+    manifest = read_manifest(paths.output_dir, prepared["cfg"], load_json(paths.manifests_dir / "dataset_manifest.json"))
+    a, b = [r for r in manifest.references if r["partition"] == "train"][16:18]
+    b.update(study_id=a["study_id"], image_id=a["image_id"])
+    with pytest.raises(ValueError, match="repeated image/study"):
+        scan(manifest, paths.images_dir, tmp_path, {})
+    assert len(load_json(tmp_path / "duplicate_conflicts.json")["repeated_identities"]) == 2
+
+
+def test_source_audit_only_allows_the_reviewed_target_members(tmp_path):
+    from sanvia.stage2.audit import audit_sources
+
+    cfg = dict(enabled_sources=[])
+    dev = {path: dict(decoded_sha256="same", difference_hash="similar") for path in ("a", "b")}
+    reviewed = {("decoded_sha256", "same"): set(dev), ("difference_hash", "similar"): set(dev)}
+    audit_sources(cfg, {}, tmp_path / "pass", set(), dev, reviewed_groups=reviewed)
+    with pytest.raises(ValueError, match="duplicates"):
+        audit_sources(cfg, {}, tmp_path / "unreviewed", set(), dev)
+    with pytest.raises(ValueError, match="duplicates"):
+        audit_sources(cfg, {}, tmp_path / "changed", set(), dict(dev, c=dev["a"]), reviewed_groups=reviewed)
+
+
+@pytest.mark.parametrize("conflicted", ["near_copy"], indirect=True)
+def test_secondary_quarantine_replayed_with_no_pixel_rescan(conflicted, monkeypatch):
+    from sanvia.stage2 import target_similarity
+
+    first = Benchmark(ROOT, conflicted, "cpu")
+    target = first.target
+    report = load_json(target.directory / "duplicate_conflicts.json")
+    screen = report["secondary_screen"]
+    assert report["summary"]["secondary_screen"] == dict(
+        cross_split_pairs=1, precautionary_pairs=1, additional_studies=2, remaining_cross_split_exact_groups=0, unresolved_pairs=0
+    )
+    assert screen["pairs"][0]["abs_correlation"] > 0.999
+    assert len(screen["excluded_development"]) == 8
+    assert not set(screen["excluded_development"]).intersection(first.development)
+    assert len(load_json(target.directory / "exclusions.json")["projections"]) == 24
+    assert len(first.snapshot.data.train_df) == 42 and len(first.snapshot.data.val_df) == 6
+    assert first.target.review == Benchmark(ROOT, dict(conflicted, target_workers=1, fresh_target_scan=True), "cpu").target.review
+    monkeypatch.setattr(target_similarity, "_standardized", lambda *_: pytest.fail("repeated similarity comparison"))
+    pinned = dict(conflicted, accepted_target=target.review["target_id"])
+    assert Benchmark(ROOT, pinned, "cpu").target.review == target.review
+    path = Path(conflicted["vindr_images"]) / next(iter(screen["excluded_development"]))
+    path.write_bytes(bytes(path.stat().st_size))
+    with pytest.raises(ValueError, match="Quarantined target bytes changed"):
+        Benchmark(ROOT, pinned, "cpu")
+
+
+def test_shared_bucket_all_pairs_no_transitive_quarantine(monkeypatch):
+    from sanvia.stage2 import target_similarity as sim
+
+    def ref(i):
+        return dict(study_id=str(i), relative_path=str(i), partition="train" if i < 2 else "validation")
+
+    inputs = [np.array([1.0, 0.0]), np.array([0.0, 1.0]), np.array([1.0, 0.0]), None]
+    monkeypatch.setattr(sim, "_standardized", lambda _, r: inputs[int(r["study_id"])])
+    group = [ref(i) for i in range(4)]
+
+    def screen(g):
+        return sim.screen_cross_split(dict(decoded_sha256={}, difference_hash={"x": g}), None, 2)
+
+    reasons, evidence = screen(group[:3])
+    assert set(reasons) == {"0", "2"} and len(evidence["pairs"]) == 2
+    reasons, evidence = screen(group)
+    assert set(reasons) == {"0", "1", "2", "3"} and len(evidence["pairs"]) == 4
+    assert sum(x["quarantine"] for x in evidence["pairs"]) == 3
+
+
+@pytest.mark.parametrize("conflicted", ["distinct_ids"], indirect=True)
+def test_missing_second_pass_pair_cannot_be_accepted(conflicted, monkeypatch):
+    from sanvia.stage2 import target_integrity as ti
+
+    monkeypatch.setattr(ti, "screen_cross_split", lambda *args: ({}, {"pairs": []}))
+    with pytest.raises(ValueError, match="Unresolved"):
+        Benchmark(ROOT, conflicted, "cpu")
+    base = Path(conflicted["output"]) / "target_integrity" / VERSION
+    assert not list(base.glob("*/review.json"))
+    report = load_json(next(base.glob("attempt-*/duplicate_conflicts.json")))
+    assert report["summary"]["secondary_screen"]["unresolved_pairs"] == 1

@@ -300,11 +300,17 @@ def test_raster_range_cache_and_geometry(tmp_path, suffix):
         pixels(path)
 
 
+@pytest.mark.parametrize("conflicted", ["distinct_ids"], indirect=True)
 def test_audit_review_across_sessions(releases, tmp_path, conflicted):
     from sanvia.stage2.pipeline import Benchmark
 
     releases.update(conflicted)
     review = Benchmark(ROOT, releases, "cpu")
+    summary = review.target.review["summary"]
+    assert summary["decisions"]["sha256"] == summary["decisions"]["decoded_sha256"] == {"retain_distinct_ids": 2}
+    assert summary["decisions"]["difference_hash"]["screened_cross_split_similarity"] == 1
+    assert summary["retained"]["train"]["samples"] == 44
+    assert summary["retained"]["validation"]["samples"] == 8
     with pytest.raises(ValueError, match="accepted_target"):
         review.execute("audit")
     assert not review.audit_dir.exists()

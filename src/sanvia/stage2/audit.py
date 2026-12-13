@@ -390,7 +390,15 @@ def build_source(name: str, cfg: dict, tasks: dict, out: Path, seed: int, fracti
     return data
 
 
-def audit_sources(cfg: dict, registry: dict, out: Path, target_hashes: set[str], development: dict | None = None) -> dict:
+def audit_sources(
+    cfg: dict,
+    registry: dict,
+    out: Path,
+    target_hashes: set[str],
+    development: dict | None = None,
+    *,
+    reviewed_groups: dict | None = None,
+) -> dict:
     """Persist readable failure reports even if a source cannot be decoded or joined."""
     out.mkdir(parents=True, exist_ok=True)
     result = {}
@@ -399,21 +407,29 @@ def audit_sources(cfg: dict, registry: dict, out: Path, target_hashes: set[str],
     owner = {("sha256", h): ("VinDr manifest", None) for h in target_hashes}
     if development:
         save_table(out, "vindr_development_integrity", [dict(file=k, **v) for k, v in development.items()])
+        # Keep every target digest in the cross-collection index. Only exact
+        # VinDr group membership covered by this target review may recur here.
+        groups = defaultdict(set)
         for rel, img in development.items():
             for key in ("decoded_sha256", "difference_hash"):
-                value = img[key]
-                previous = owner.setdefault((key, value), ("VinDr development", rel))
-                if previous[1] != rel:
-                    collisions.append(
-                        dict(
-                            dataset="VinDr development",
-                            image=rel,
-                            other=previous[0],
-                            other_image=previous[1],
-                            kind=key,
-                            digest=value,
-                        )
+                digest = img[key]
+                owner.setdefault((key, digest), ("VinDr development", rel))
+                groups[key, digest].add(rel)
+        for (key, digest), members in groups.items():
+            if len(members) < 2 or (reviewed_groups or {}).get((key, digest)) == members:
+                continue
+            first, *others = sorted(members)
+            for rel in others:
+                collisions.append(
+                    dict(
+                        dataset="VinDr development",
+                        image=rel,
+                        other="VinDr development",
+                        other_image=first,
+                        kind=key,
+                        digest=digest,
                     )
+                )
     report = ["# Private source audit", "", "Cross-collection patient identity cannot be verified from anonymized IDs.", ""]
     for name in cfg["enabled_sources"]:
         source = cfg["sources"][name]

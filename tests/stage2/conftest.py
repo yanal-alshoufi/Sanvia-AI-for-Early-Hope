@@ -17,7 +17,7 @@ from sanvia.utils.io import save_json, sha256_file
 
 
 @pytest.fixture
-def conflicted(prepared, tmp_path):
+def conflicted(prepared, tmp_path, request):
     paths, cfg = prepared["paths"], prepared["cfg"]
     rows = prepared["samples"]["samples"]
     index = prepared["manifest"].copy().set_index("relative_path")
@@ -30,6 +30,15 @@ def conflicted(prepared, tmp_path):
         for file in test[f"{view}_image_path"]:
             Path(file).unlink()
     Path(val.cc_image_path[0]).write_bytes(Path(train.cc_image_path[0]).read_bytes())
+    if getattr(request, "param", None) in ("distinct_ids", "near_copy"):
+        for i, partition in enumerate((train, val)):
+            # Two distinct studies with identical files within each partition.
+            Path(partition.cc_image_path[6]).write_bytes(Path(partition.cc_image_path[4]).read_bytes())
+            # Different intensity values with the same horizontal difference hash.
+            gradient = np.tile(np.arange(64, dtype=np.uint8) * 2 + i, (80, 1))
+            if i and request.param == "distinct_ids":
+                gradient[40:] += 120  # different content, same horizontal dHash
+            Image.fromarray(gradient).save(partition.mlo_image_path[5])
     for view in ("cc", "mlo"):
         for rel in pd.concat([train, val])[f"{view}_image_relpath"]:
             file = paths.images_dir / rel

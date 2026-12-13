@@ -110,7 +110,10 @@ def read_manifest(root: Path, cfg: dict, dataset: dict) -> TargetManifest:
             for view in ("cc", "mlo"):
                 rel = row[f"{view}_image_relpath"]
                 entry = index.loc[rel]
-                require(entry.image_id == row[f"{view}_image_id"], "Image identifier disagrees with PNG manifest")
+                require(
+                    entry.image_id.strip() and entry.image_id == row[f"{view}_image_id"],
+                    "Image identifier disagrees with PNG manifest",
+                )
                 require(
                     rel and not Path(rel).is_absolute() and ".." not in Path(rel).parts and Path(rel).as_posix() == rel,
                     "Unsafe image reference",

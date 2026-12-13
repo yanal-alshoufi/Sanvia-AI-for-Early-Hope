@@ -2,7 +2,20 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
-## Faster target review and reuse
+## VinDr target review v2
+
+The [v2 procedure](stage2.md#clean-target-review) supersedes the v1 rule that every difference-hash match blocks publication. It retains exact within-partition matches with distinct study or image IDs, reports their multiplicity and blocks repeated ID pairs. It excludes both studies for cross-partition decoded equality or a precautionary second-pass match. The second pass compares every train/validation pair with a shared difference hash. The fixed 0.98 absolute correlation cutoff is a screening heuristic and requires private review. Source audit reuse is restricted to verified target group membership. External collision checks and CMMD linkage requirements remain unchanged.
+
+The earlier blocked scan reported 15,996 verified development projections and 104 cross-partition byte groups. Its initial 35 study exclusions left 3,177 training studies (6,353 breast samples, 12,706 projections) and 788 validation studies (1,575 samples, 3,150 projections). Official test assignments remain unchanged. The 71 exact retained pairs were within a partition, 67 training and four validation. The 257 shared difference-hash buckets imply 1,013 train/validation comparisons across 961 projections. These are aggregate pre-screen observations. **Real v2 counts, target acceptance and the three real source audits remain pending.** No private records or trained weights are included.
+
+### Local verification for v2
+
+- All 133 CPU regression tests passed with seven third-party deprecation warnings. Tests cover whole-study byte and decoded matches, same-partition retention, repeated IDs, missing comparisons, ambiguous and mixed similarity groups, cache compatibility and replay, changed files and official-test access prevention.
+- Synthetic AUDIT notebook runs exercised creation, reopening v2 with a screened collision, legacy v1 replay and the three generated raster sources with training disabled. A changed scanner fingerprint correctly blocked replay during development. Both the focused rerun and final regression suite passed with a fixed code version.
+- The 20 SMOKE code cells and CLI re-entry used one synthetic run directory with six target summaries, four source exports and no Stage 3 handoff. Compilation, Ruff, notebook validation and cleared-output checks passed.
+- The separate Stage 1 synthetic smoke test completed all six backbone fixtures in a disposable directory. It does not revalidate the historical backbone selection on the clean target.
+
+## Faster target review and reuse (v1)
 
 The follow-up to `5a10d6c` keeps the `vindr-clean-v1` schema and accepts a completed, explicitly reviewed snapshot from that scanner. This [reopening procedure](stage2.md#reusing-a-target-review-on-drive) supersedes earlier instructions to rerun the full development scan in every session. No private snapshots, models or scans were committed.
 

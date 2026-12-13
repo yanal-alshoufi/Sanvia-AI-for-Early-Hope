@@ -31,10 +31,14 @@ from sanvia.stage2.stage1_artifacts import (
     require,
     verify_reference,
 )
+from sanvia.stage2.target_similarity import screen_cross_split
 from sanvia.utils.config import config_hash
 from sanvia.utils.io import load_json, save_json, sha256_file
 
-VERSION = "vindr-clean-v1"
+VERSION = "vindr-clean-v2"
+LEGACY_VERSION = "vindr-clean-v1"
+PREVIOUS_COMMIT = "b7b86b769fef0b30f6b79a326dd859e3fa15384c"
+PREVIOUS_CODE = "d3498679a10b1140f24a16973f61e279feecdeb3c4144d9da5dfa3dbb030ecf5"
 PARTITIONS = ("train", "validation", "official_test")
 LOG = logging.getLogger(__name__)
 # Compatible scanner in the first public vindr-clean-v1 release (5a10d6c).
@@ -62,6 +66,8 @@ def verify_files(directory, review):
 def pinned_review(base, accepted, code):
     require(isinstance(accepted, str) and re.fullmatch("[0-9a-f]{64}", accepted), "Target identity changed or malformed")
     directory = base / accepted
+    if not directory.exists() and (base.parent / LEGACY_VERSION / accepted).is_dir():
+        directory = base.parent / LEGACY_VERSION / accepted
     require(
         directory.resolve() == directory and directory.is_dir(),
         "Reviewed target missing. Repeat review-target without accepted_target.",
@@ -71,7 +77,11 @@ def pinned_review(base, accepted, code):
     require(identity == accepted == config_hash(review, 64), "Target review changed")
     provenance = review["provenance"]
     require(
-        provenance["policy"] == VERSION and provenance["code"] in {code, ORIGINAL_CODE},
+        provenance["policy"] == directory.parent.name
+        and (
+            (provenance["policy"] == VERSION and provenance["code"] == code)
+            or (provenance["policy"] == LEGACY_VERSION and provenance["code"] in {PREVIOUS_CODE, ORIGINAL_CODE})
+        ),
         "Unrecognised scanner version. Run review-target without accepted_target.",
     )
     verify_files(directory, review)
@@ -92,6 +102,16 @@ class ReviewedTarget:
         require(load_json(self.directory / "review.json") == self.review, "Target review changed")
         verify_files(self.directory, self.review)
 
+    def reviewed_groups(self, accepted):
+        """Bind the source audit to exact membership in the user-reviewed VinDr groups."""
+        self.verify(accepted)
+        candidates = load_json(self.directory / "duplicate_conflicts.json")["retained_candidates"]
+        return {
+            (kind, digest): {r["relative_path"] for r in group}
+            for kind, groups in candidates.items()
+            for digest, group in groups.items()
+        }
+
 
 def check_output(cfg):
     """Reject accidental writes to the historical tree or the image release before creating any directories."""
@@ -105,7 +125,7 @@ def check_output(cfg):
 
 def counts(refs):
     return dict(
-        images=len({r["image_id"] for r in refs}),
+        images=len({(r["study_id"], r["image_id"]) for r in refs}),
         studies=len({r["study_id"] for r in refs}),
         samples=len({r["sample_id"] for r in refs}),
     )
@@ -151,7 +171,19 @@ def _inspect(ref, images, sizes, excluded, pinned, previous):
         return None, None, str(exc)
 
 
-def _scan_development(manifest, images, excluded, workers, checkpoint, pinned):
+def _legacy_batches(checkpoint, provenance):
+    """Read only compatible v1 batches, never treating a failed attempt as accepted."""
+    if not checkpoint:
+        return None
+    prior = dict(provenance, policy=LEGACY_VERSION, stage2_commit=PREVIOUS_COMMIT, code=PREVIOUS_CODE)
+    folder = checkpoint.parents[2] / LEGACY_VERSION / "partial" / config_hash(prior, 64)
+    if folder.is_dir() and folder.resolve() == folder:
+        LOG.info("Compatible v1 pixel cache found. Verifying development bytes before reuse.")
+        return folder
+    return None
+
+
+def _scan_development(manifest, images, excluded, workers, checkpoint, pinned, legacy_batches):
     refs = [r for r in manifest.references if r["partition"] != "official_test"]
     start = time.monotonic()
     paths, development, errors, retained = {}, {}, [], []
@@ -163,8 +195,12 @@ def _scan_development(manifest, images, excluded, workers, checkpoint, pinned):
             previous = {}
             if checkpoint:
                 file = checkpoint / f"{offset}.json"
-                if file.is_file():
-                    saved = load_json(file)
+                source = file
+                if not file.exists() and legacy_batches:
+                    source = legacy_batches / file.name
+                if source.is_file():
+                    require(not source.is_symlink(), "Unsafe cached batch")
+                    saved = load_json(source)
                     previous = saved["images"]
                     require(
                         saved["checksum"] == config_hash(previous, 64), "Damaged partial target scan. Set fresh_target_scan true."
@@ -186,7 +222,7 @@ def _scan_development(manifest, images, excluded, workers, checkpoint, pinned):
                     development[rel] = completed[rel] = info
                     ref.update(decoded_sha256=info["decoded_sha256"], difference_hash=info["difference_hash"])
                     retained.append(ref)
-            if checkpoint and completed != previous:
+            if checkpoint and (completed != previous or not file.exists()):
                 save_json(dict(images=completed, checksum=config_hash(completed, 64)), file)
             done = offset + len(batch)
             eta = (time.monotonic() - start) * (len(refs) - done) / done
@@ -202,8 +238,64 @@ def _scan_development(manifest, images, excluded, workers, checkpoint, pinned):
     return paths, development, errors, retained
 
 
-def scan(manifest: TargetManifest, images: Path, out: Path, provenance: dict, *, workers=3, checkpoint=None, pinned=None):
-    """Resolve known cross-partition groups once. Any remaining candidate blocks publication."""
+def retention_decisions(candidates):
+    """Classify every group, including mixed groups containing three or more records."""
+    decisions = {}
+    for kind, groups in candidates.items():
+        decisions[kind] = {}
+        for digest, group in groups.items():
+            identities = {(r["study_id"], r["image_id"]) for r in group}
+            partitions = sorted({r["partition"] for r in group})
+            if len(identities) != len(group):
+                action = "block_repeated_identity"
+            elif kind == "difference_hash":
+                action = "screened_cross_split_similarity" if len(partitions) > 1 else "within_split_similarity"
+            elif len(partitions) > 1:
+                action = "block_cross_split_match"
+            else:
+                action = "retain_distinct_ids"
+            decisions[kind][digest] = dict(action=action, partitions=partitions, images=len(group))
+    return decisions
+
+
+def _subset(manifest, excluded):
+    return TargetManifest(
+        {s: p for s, p in manifest.studies.items() if s not in excluded},
+        [r for r in manifest.rows if r["study_id"] not in excluded],
+        [r for r in manifest.references if r["study_id"] not in excluded],
+        manifest.png_hashes,
+        manifest.sizes,
+    )
+
+
+def _candidates(retained):
+    return {key: duplicates(retained, key) for key in ("sha256", "decoded_sha256", "difference_hash")}
+
+
+def _unresolved_pairs(candidates, screen):
+    cleared = {(p["train"], p["validation"]) for p in screen["pairs"] if not p["quarantine"]}
+    return sum(
+        (a["relative_path"], b["relative_path"]) not in cleared
+        for group in candidates["difference_hash"].values()
+        for a in group
+        if a["partition"] == "train"
+        for b in group
+        if b["partition"] == "validation"
+    )
+
+
+def scan(
+    manifest: TargetManifest,
+    images: Path,
+    out: Path,
+    provenance: dict,
+    *,
+    workers=3,
+    checkpoint=None,
+    pinned=None,
+    prior_screen=None,
+):
+    """Quarantine cross-split byte matches and report every retained fingerprint group."""
     conflicts = {
         digest: group
         for digest, group in duplicates(manifest.references, "sha256").items()
@@ -215,19 +307,36 @@ def scan(manifest: TargetManifest, images: Path, out: Path, provenance: dict, *,
         if ref["partition"] != "official_test":
             reasons[ref["study_id"]].add(ref["sha256"])
     excluded = set(reasons)
-    clean = TargetManifest(
-        {s: p for s, p in manifest.studies.items() if s not in excluded},
-        [r for r in manifest.rows if r["study_id"] not in excluded],
-        [r for r in manifest.references if r["study_id"] not in excluded],
-        manifest.png_hashes,
-        manifest.sizes,
-    )
+    clean = _subset(manifest, excluded)
     enforce_split_integrity(clean.references)
     for ref in manifest.references:
         if ref["partition"] == "official_test":
             ref["verification"] = "manifest_only"
-    paths, development, errors, retained = _scan_development(manifest, images, excluded, workers, checkpoint, pinned)
-    candidates = {key: duplicates(retained, key) for key in ("sha256", "decoded_sha256", "difference_hash")}
+    paths, development, errors, retained = _scan_development(
+        manifest, images, excluded, workers, checkpoint, pinned, _legacy_batches(checkpoint, provenance)
+    )
+    legacy = provenance.get("policy") == LEGACY_VERSION
+    candidates = _candidates(retained)
+    identities = Counter((r["study_id"], r["image_id"]) for r in retained)
+    repeated = [r for r in retained if identities[r["study_id"], r["image_id"]] > 1]
+    screen = None
+    if not legacy and not errors and not repeated:
+        additional, screen = screen_cross_split(
+            candidates, images, workers, prior_screen["pairs"] if prior_screen is not None else None
+        )
+        screen["candidate_groups"] = candidates
+        screen["excluded_development"] = {
+            r["relative_path"]: development.pop(r["relative_path"]) for r in retained if r["study_id"] in additional
+        }
+        if prior_screen is not None:
+            for rel, info in screen["excluded_development"].items():
+                require(sha256_file(Path(paths[rel])) == info["sha256"], "Quarantined target bytes changed")
+        reasons.update(additional)
+        excluded.update(additional)
+        clean = _subset(manifest, excluded)
+        enforce_split_integrity(clean.references)
+        retained = [r for r in retained if r["study_id"] not in additional]
+        candidates = _candidates(retained)
     summary = dict(
         image_references=len(manifest.references),
         cross_split_groups=len(conflicts),
@@ -245,25 +354,55 @@ def scan(manifest: TargetManifest, images: Path, out: Path, provenance: dict, *,
         retained_candidate_groups={k: len(v) for k, v in candidates.items()},
         verification_failures=len(errors),
     )
-    save_json(
-        dict(provenance=provenance, summary=summary, conflicts=conflicts, errors=errors, retained_candidates=candidates),
-        out / "duplicate_conflicts.json",
-    )
+    report = dict(provenance=provenance, summary=summary, conflicts=conflicts, errors=errors, retained_candidates=candidates)
+    if legacy:
+        blocked = any(candidates.values())
+    else:
+        decisions = retention_decisions(candidates)
+        report["decisions"] = decisions
+        summary["decisions"] = {
+            kind: dict(Counter(entry["action"] for entry in groups.values())) for kind, groups in decisions.items()
+        }
+        blocked = any(entry["action"].startswith("block_") for groups in decisions.values() for entry in groups.values())
+        if screen is not None:
+            report["secondary_screen"] = screen
+            summary["secondary_screen"] = dict(
+                cross_split_pairs=len(screen["pairs"]),
+                precautionary_pairs=sum(p["quarantine"] for p in screen["pairs"]),
+                additional_studies=len(additional),
+                remaining_cross_split_exact_groups=sum(
+                    len({r["partition"] for r in group}) > 1
+                    for kind in ("sha256", "decoded_sha256")
+                    for group in candidates[kind].values()
+                ),
+                unresolved_pairs=_unresolved_pairs(candidates, screen),
+            )
+            blocked = blocked or bool(summary["secondary_screen"]["unresolved_pairs"])
+        report["repeated_identities"] = repeated
+        summary["repeated_identity_records"] = len(repeated)
+        blocked = blocked or bool(repeated)
+        if any(candidates.values()):
+            LOG.warning(
+                "Review retained VinDr groups before accepting the target ID. Decisions by fingerprint: %s", summary["decisions"]
+            )
+    save_json(report, out / "duplicate_conflicts.json")
     save_json(
         dict(
-            reason="whole development study implicated in cross-split SHA-256",
+            reason="whole development study implicated in cross-split SHA-256"
+            if legacy
+            else "whole development study implicated in cross-split SHA-256, decoded SHA-256 or precautionary similarity exclusion",
             study_conflicts={s: sorted(v) for s, v in reasons.items()},
             projections=[r for r in manifest.references if r["study_id"] in excluded],
         ),
         out / "exclusions.json",
     )
     require(not errors, "Development image verification failed")
-    require(not any(candidates.values()), "Unresolved retained development duplicate candidates")
+    require(not blocked, "Unresolved retained development duplicate candidates or repeated image/study IDs")
     save_json(development, out / "development_integrity.json")
     return clean, paths, development, summary
 
 
-def write_clean(out, clean, cfg, paths, root, parent, reviewed_window=None):
+def write_clean(out, clean, cfg, paths, root, parent, reviewed_window=None, *, policy=VERSION):
     # Retain every official record, including the original test assignments. Absolute
     # Stage 1 path columns are evidence only and are never used to open an image.
     save_json(clean.studies, out / "assignments.json")
@@ -271,9 +410,9 @@ def write_clean(out, clean, cfg, paths, root, parent, reviewed_window=None):
         writer = csv.DictWriter(stream, fieldnames=list(clean.rows[0]))
         writer.writeheader()
         writer.writerows(clean.rows)
-    split_id = "split-" + config_hash(dict(policy=VERSION, assignments=clean.studies), 64)
+    split_id = "split-" + config_hash(dict(policy=policy, assignments=clean.studies), 64)
     dataset = dict(
-        policy=VERSION,
+        policy=policy,
         parent=parent,
         split_id=split_id,
         assignments_sha256=sha256_file(out / "assignments.json"),
@@ -337,14 +476,17 @@ def _derive(repo, cfg, code, commit, out, saved):
         parent=parent,
         official_test_images_opened=False,
     )
-    pinned = checkpoint = window = None
+    pinned = checkpoint = window = prior_screen = None
     if saved:
         directory, prior = saved
         # Preserve who produced the evidence. Current execution code is recorded
         # separately in Benchmark.provenance and the source audit identity.
-        provenance.update(stage2_commit=prior["stage2_commit"], code=prior["code"])
+        provenance.update(policy=prior["policy"], stage2_commit=prior["stage2_commit"], code=prior["code"])
         require(provenance == prior, "Stage 1 provenance differs from the reviewed target")
         pinned = load_json(directory / "development_integrity.json")
+        if prior["policy"] == VERSION:
+            prior_screen = load_json(directory / "duplicate_conflicts.json")["secondary_screen"]
+            pinned.update(prior_screen["excluded_development"])
         window = load_json(directory / "fitted_preprocessing.json")["normalizer"]
     elif not cfg.get("fresh_target_scan"):
         checkpoint = out.parent / "partial" / config_hash(provenance, 64)
@@ -353,7 +495,7 @@ def _derive(repo, cfg, code, commit, out, saved):
     workers = cfg.get("target_workers", 3)
     require(type(workers) is int and 1 <= workers <= 8, "target_workers must be between 1 and 8")
     clean, paths, development, summary = scan(
-        manifest, images, out, provenance, workers=workers, checkpoint=checkpoint, pinned=pinned
+        manifest, images, out, provenance, workers=workers, checkpoint=checkpoint, pinned=pinned, prior_screen=prior_screen
     )
     original = historical_fit(root, settings, parent, manifest.rows, paths, reviewed=bool(saved))
     history = historical_snapshot(root, settings, report, selected, original, manifest.png_hashes)
@@ -371,7 +513,7 @@ def _derive(repo, cfg, code, commit, out, saved):
         ),
         out / "historical_stage1.json",
     )
-    td = write_clean(out, clean, settings, paths, root, parent, window)
+    td = write_clean(out, clean, settings, paths, root, parent, window, policy=provenance["policy"])
     if cfg["pair_override"]:
         selected = cfg["pair_override"]
         require(
@@ -414,7 +556,7 @@ def review_target(repo: Path, cfg: dict, code: str, commit: str) -> ReviewedTarg
             save_json(dict(blocked=True, error=str(exc)), out / "blocked.json")
             raise ValueError(f"Target blocked. Inspect {out}. {exc}") from exc
         target_id = result.review["target_id"]
-        dest = base / target_id
+        dest = saved[0] if saved else base / target_id
         if not accepted and not dest.exists():
             out.rename(dest)
         else:
