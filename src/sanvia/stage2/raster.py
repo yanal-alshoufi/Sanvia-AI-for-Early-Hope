@@ -76,7 +76,7 @@ class Raster(Adapter):
     def report(self, out, records):
         linked = {str(r["path"]) for r in records}
         inventory = [dict(file=k, role=self.roles.get(k, "unknown"), linked=str(p) in linked) for k, p in self.files.items()]
-        unmatched = [r for r in inventory if not r["linked"] and r["role"] not in {"mask", "crop"}]
+        unmatched = [r for r in inventory if not r["linked"] and r["role"] not in {"mask", "crop", "derivative"}]
         if unmatched:
             self.errors.append(f"{len(unmatched)} unlinked files require review")
         self.stats.update(
@@ -98,20 +98,57 @@ class CBISJPEG(Raster):
         index = defaultdict(set)
         full = {}
         relations = Counter()
+        series = defaultdict(list)
+        for entry in meta:
+            if entry.get("SeriesInstanceUID"):
+                series[entry["SeriesInstanceUID"]].append(entry)
+        counts = Counter(row["SeriesInstanceUID"] for row in info)
+        folders = Counter(Path(rel).parent.name for rel in self.files)
+        recovered = Counter()
+        roles = {
+            "full mammogram images": "full",
+            "full mammogram image": "full",
+            "cropped images": "crop",
+            "roi mask images": "mask",
+            "roi mask image": "mask",
+            "cropped image": "crop",
+        }
         for row in info:
             description = row["SeriesDescription"].lower()
-            role = {
-                "full mammogram images": "full",
-                "full mammogram image": "full",
-                "cropped images": "crop",
-                "roi mask images": "mask",
-                "roi mask image": "mask",
-                "cropped image": "crop",
-            }.get(description)
+            role = roles.get(description)
             path = Path(row["image_path"].replace("\\", "/"))
             rel = "/".join(path.parts[-2:])
             folder = path.parent.name
             uid = row["SeriesInstanceUID"]
+            if not description and self.source_name == "cbis-jpeg-v1" and len(series[uid]) == 1:
+                entry = series[uid][0]
+                study = row.get("StudyInstanceUID")
+                series_role = roles.get(entry.get("SeriesDescription", "").lower())
+                # A two-file ROI series can contain both a crop and a mask.
+                expected = 1 if series_role == "full" else 2
+                if (
+                    series_role
+                    and study
+                    and study == entry.get("StudyInstanceUID")
+                    and uid
+                    and uid == folder
+                    and rel in self.files
+                    and row.get("Modality") == entry.get("Modality") == "MG"
+                    and entry.get("ImageCount") == str(expected)
+                    and counts[uid] == folders[uid] == expected
+                    and path.suffix.lower() in (".jpg", ".jpeg")
+                ):
+                    role = "full" if series_role == "full" else "derivative"
+                    recovered[role] += 1
+                    self.note(
+                        "Blank CBIS description resolved from meta.csv",
+                        reference=rel,
+                        series=uid,
+                        study=study,
+                        description=entry["SeriesDescription"],
+                        image_count=expected,
+                        role=role,
+                    )
             if not role or not folder or not uid or path.suffix.lower() not in (".jpg", ".jpeg"):
                 self.reject("Invalid CBIS series role, UID or JPEG path", reference=str(path))
                 continue
@@ -137,7 +174,7 @@ class CBISJPEG(Raster):
                     series=sum(row["SeriesInstanceUID"] in uids for row in full.values()),
                 )
                 break
-        self.stats.update(uid_relationships=relations, roles=Counter(self.roles.values()))
+        self.stats.update(uid_relationships=relations, roles=Counter(self.roles.values()), meta_resolutions=recovered)
         return full, index
 
     def records(self):
@@ -191,6 +228,16 @@ class CBISJPEG(Raster):
                 expected = f"{'Mass' if entry['finding'] == 'mass' else 'Calc'}-{'Training' if part == 'train' else 'Test'}_{patient}_{row['left or right breast']}_{view}"
                 header_patient = h.get("PatientID", "")
                 h_side = h.get("ImageLaterality") or h.get("Laterality")
+                header_matches = not header_patient or header_patient.upper() in {patient.upper(), expected.upper()}
+                if not h["SeriesDescription"]:
+                    # Recovered full series use a release-specific filename as PatientID.
+                    # Require the case table to corroborate both UIDs and the partition.
+                    header_matches = (
+                        case.upper() == expected.upper()
+                        and ref.parent.parent.name == h["StudyInstanceUID"]
+                        and uid == h["SeriesInstanceUID"]
+                        and header_patient.upper() == f"{patient}_{row['left or right breast']}_{view}.dcm".upper()
+                    )
                 if (
                     not patient
                     or not lat
@@ -199,7 +246,7 @@ class CBISJPEG(Raster):
                     or ("breast density" not in row and "breast_density" not in row)
                     or len(density) > 1
                     or (re.match(r"^(mass|calc)-", case, re.I) and case.upper() != expected.upper())
-                    or (header_patient and header_patient.upper() not in {patient.upper(), expected.upper()})
+                    or not header_matches
                     or (h_side and side(h_side) != lat)
                     or (h.get("ViewPosition") and h["ViewPosition"].upper() != view)
                     or row["image file path"] in {crop, roi}
@@ -269,6 +316,7 @@ class INbreastPNG(Raster):
             cross[key] = r
         records = []
         seen = set()
+        ml_resolutions = 0
         for row in self.rows("workbook", {"File Name", "Laterality", "View", "Bi-Rads", "ACR", "Acquisition date"}):
             key = numeric(row["File Name"])
             if not key.isdigit():
@@ -284,7 +332,23 @@ class INbreastPNG(Raster):
             lat = side(row["Laterality"])
             view = row["View"].upper()
             parts = Path(x["original_dicom_filename"]).stem.split("_")
-            # Native naming is <number>_<group>_MG_<side>_<projection>_...
+            # ML is a filename token in this export only, never a general view synonym.
+            token = parts[4] if len(parts) >= 5 else ""
+            ml_match = (
+                self.source_name == "inbreast-png-v1"
+                and token == "ML"
+                and view == "MLO"
+                and x["academic_view"].upper() == view
+                and (
+                    (side(x["academic_laterality"]) == lat and x["verification_status"] == "patient_side_view_match")
+                    or (
+                        key == "20588308"
+                        and lat == "L"
+                        and side(x["academic_laterality"]) == "R"
+                        and x["verification_status"] == "patient_match_side_conflict"
+                    )
+                )
+            )
             if (
                 not patient
                 or patient == key
@@ -292,7 +356,8 @@ class INbreastPNG(Raster):
                 or view not in {"CC", "MLO", "FB"}
                 or side(x["laterality"]) != lat
                 or x["view"].upper() != view
-                or parts[:5] != [key, patient, "MG", lat, view]
+                or parts[:4] != [key, patient, "MG", lat]
+                or (token != view and not ml_match)
                 or not x["verification_status"]
             ):
                 self.reject("INbreast crosswalk, filename or workbook disagreement", image=key)
@@ -304,10 +369,21 @@ class INbreastPNG(Raster):
                 self.reject("Known laterality resolution lacks original L/MLO evidence", image=key)
                 continue
             if key == "20588308":
-                self.note("Workbook and original filename confirm L/MLO", image=key, academic=x["academic_laterality"])
+                self.note(
+                    "Workbook and crosswalk confirm L/MLO with original left side", image=key, academic=x["academic_laterality"]
+                )
             elif conflict or re.search(r"unverified|unresolved|reject|invalid", x["verification_status"], re.I):
                 self.reject("Unresolved INbreast crosswalk conflict", image=key)
                 continue
+            if ml_match:
+                ml_resolutions += 1
+                self.note(
+                    "INbreast ML token resolved by workbook and crosswalk",
+                    image=key,
+                    filename=x["original_dicom_filename"],
+                    view=view,
+                    status=x["verification_status"],
+                )
             records.append(
                 dict(
                     patient=patient,
@@ -328,6 +404,8 @@ class INbreastPNG(Raster):
         for key in sorted(set(cross) - seen):
             self.reject("Crosswalk has no workbook match", image=key)
         self.stats.update(
-            crosswalk_patients=len({r["patient_id"] for r in cross.values()}), projections=Counter(r["view"] for r in records)
+            ml_resolutions=ml_resolutions,
+            crosswalk_patients=len({r["patient_id"] for r in cross.values()}),
+            projections=Counter(r["view"] for r in records),
         )
         return records

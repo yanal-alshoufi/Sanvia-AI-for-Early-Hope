@@ -386,3 +386,106 @@ def test_raster_both_arms_and_reentry(releases, tmp_path, monkeypatch):
     results = [load_json(p) for p in out.glob("*/*/*/target/target_summary.json")]
     assert len(results) == 6
     assert all(r["identity"]["sources"] == {s: d["fingerprint"] for s, d in bench.data.items()} for r in results)
+
+
+def missing_series_fixture(releases, problem=None):
+    cfg = releases["sources"]["CBIS-DDSM"]
+    root = Path(cfg["root"])
+    path = root / "csv/dicom_info.csv"
+    info = pd.read_csv(path, dtype=str, keep_default_na=False)
+    info.loc[0, ["SeriesDescription", "SeriesInstanceUID", "PatientID", "Modality"]] = ["", "1.2.0", "FAKE0_LEFT_CC.dcm", "MG"]
+    cases = root / cfg["annotations"][0]["path"]
+    cases.write_text(cases.read_text().replace("/study/1.2.0/", "/1.5.0/1.2.0/"))
+    series = dict(
+        SeriesInstanceUID="1.2.0",
+        StudyInstanceUID="1.5.0",
+        Modality="MG",
+        SeriesDescription="full mammogram images",
+        ImageCount="1",
+    )
+    entries = [series]
+    for j in range(2):
+        file = raster(root / "jpeg" / "1.3.0" / f"derived{j}.jpg", 41 + j)
+        info.loc[len(info)] = dict(
+            SeriesDescription="", SeriesInstanceUID="1.3.0", StudyInstanceUID="1.5.0", Modality="MG", image_path=str(file)
+        )
+    entries.append(dict(series, SeriesInstanceUID="1.3.0", SeriesDescription="ROI mask images", ImageCount="2"))
+    if problem == "duplicate":
+        entries.append(series.copy())
+    elif problem == "count":
+        series["ImageCount"] = "2"
+    elif problem == "study":
+        series["StudyInstanceUID"] = "1.6.0"
+    elif problem == "series":
+        series["SeriesInstanceUID"] = "1.7.0"
+    elif problem == "case_study":
+        cases.write_text(cases.read_text().replace("/1.5.0/", "/1.6.0/"))
+    elif problem == "patient":
+        info.loc[0, "PatientID"] = "FAKE0_RIGHT_CC.dcm"
+    elif problem == "description":
+        info.loc[0, "SeriesDescription"] = "ambiguous"
+    elif problem == "modality":
+        info.loc[0, "Modality"] = "SEG"
+    elif problem == "release":
+        cfg["version"] = "other"
+    elif problem == "extra":
+        raster(root / "jpeg" / "1.2.0" / "other.jpg", 500)
+    info.to_csv(path, index=False)
+    pd.DataFrame(entries).to_csv(root / "csv/meta.csv", index=False)
+    return adapter_for("CBIS-DDSM", cfg)
+
+
+def test_blank_cbis_description_requires_corroboration(releases, tmp_path):
+    adapter = missing_series_fixture(releases)
+    rows = adapter.records()
+    adapter.report(tmp_path, rows)
+    assert not adapter.errors and len(rows) == 17
+    assert adapter.stats["meta_resolutions"] == {"full": 1, "derivative": 2}
+    assert adapter.stats["unmatched"] == 0
+    assert all("derived" not in row["path"] for row in rows)
+    assert sum(e.get("role") == "full" for e in adapter.events) == 1
+
+
+@pytest.mark.parametrize(
+    "problem", ["duplicate", "count", "study", "series", "case_study", "patient", "description", "modality", "release", "extra"]
+)
+def test_unproven_cbis_full_image_blocks(releases, problem):
+    adapter = missing_series_fixture(releases, problem)
+    rows = adapter.records()
+    assert adapter.errors
+    assert all(row["series"] != "1.2.0" for row in rows)
+
+
+@pytest.mark.parametrize("problem", [None, "view", "side", "status", "patient", "release", "exception", "cc"])
+def test_inbreast_ml_requires_release_and_independent_view_agreement(releases, problem):
+    cfg = releases["sources"]["INbreast"]
+    path = Path(cfg["root"]) / "INbreast_patient_crosswalk.csv"
+    frame = pd.read_csv(path, dtype=str)
+    for i in (0, 3):
+        frame.loc[i, "original_dicom_filename"] = frame.loc[i, "original_dicom_filename"].replace("_MLO_", "_ML_")
+        frame.loc[i, "verification_status"] = "patient_side_view_match" if i else "patient_match_side_conflict"
+    if problem == "view":
+        frame.loc[3, "academic_view"] = ""
+    elif problem == "side":
+        frame.loc[3, "academic_laterality"] = "R"
+    elif problem == "status":
+        frame.loc[3, "verification_status"] = "unverified"
+    elif problem == "patient":
+        frame.loc[3, "patient_id"] = "other"
+    elif problem == "release":
+        cfg["version"] = "other"
+    elif problem == "exception":
+        frame.loc[0, "verification_status"] = "patient_side_view_match"
+    elif problem == "cc":
+        frame.loc[2, "original_dicom_filename"] = frame.loc[2, "original_dicom_filename"].replace("_CC_", "_ML_")
+        frame.loc[2, "verification_status"] = "patient_side_view_match"
+    frame.to_csv(path, index=False)
+    adapter = adapter_for("INbreast", cfg)
+    rows = adapter.records()
+    if problem:
+        assert adapter.errors and len(rows) < len(frame)
+    else:
+        assert not adapter.errors and len(rows) == len(frame)
+        assert adapter.stats["ml_resolutions"] == 2
+        assert rows[0]["view"] == rows[3]["view"] == "MLO"
+        assert rows[0]["side"] == "L" and rows[0]["crosswalk"]["academic_laterality"] == "R"

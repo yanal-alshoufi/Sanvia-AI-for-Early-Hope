@@ -44,3 +44,20 @@ def test_runtime_rechecks_checkout_and_configuration_before_scan():
     with pytest.raises(RuntimeError, match="Rerun section 3"):
         exec(CELLS["run-4"], env)
     assert not env["target_ready"]
+
+
+def test_audit_summary_counts_candidates_without_identifiers(tmp_path):
+    import pandas as pd
+
+    (tmp_path / "duplicate_candidates.csv").write_text(
+        "dataset,other,kind,image,digest\n"
+        "source,target,difference_hash,private1,digest1\n"
+        "source,target,difference_hash,private2,digest2\n"
+        "source,target,decoded_sha256,private2,digest3\n"
+    )
+    shown = []
+    env = dict(audit_dir=tmp_path, cfg={"enabled_sources": []}, pd=pd, display=shown.append, audit_ok=False)
+    exec(CELLS["run-6"], env)
+    assert list(shown[0].columns) == ["dataset", "other", "kind", "rows"]
+    assert shown[0].set_index("kind")["rows"].to_dict() == {"difference_hash": 2, "decoded_sha256": 1}
+    assert not env["audit_ok"]

@@ -2,6 +2,14 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## External release linkage after blocked source review
+
+The CBIS JPEG reader now checks missing series descriptions against unique MG series metadata, directory contents and the original case evidence. It records excluded derivatives separately. The INbreast reader resolves the release-specific ML filename token only with corroborated MLO labels and records the existing laterality discrepancy. Both paths write private provenance. No accepted target rules, CMMD correspondence requirements or duplicate gates changed.
+
+A read-only linkage replay using source annotations and prior file inventories accounted for all files in both collections. The added CBIS full-image links belong to the source official test partition. The replay did not open images or verify current file contents. A new Colab image audit, independent CMMD correspondence, renewed cross-collection candidate review and class-level coverage review remain outstanding. No real source acceptance or training is claimed.
+
+Section 6 now groups candidate rows by collection and check without displaying image identifiers in that table. The full regression run passed 169 tests with seven dependency warnings. The three notebook checks, including one additional candidate-summary test added during that run, passed separately. Ruff and compilation passed. Synthetic verification covered all 20 notebook code cells, CLI smoke, replay of a reviewed V2 target with one and three source workers, and a blocked audit with missing CMMD correspondence on both the initial and cached runs.
+
 ## Colab session consistency
 
 Reproduced the section 4 label review mismatch on synthetic data by loading the target reader from `685094d` in memory, updating the checkout to `9d67398` and selecting the saved scan with an unset acceptance field. The updated reader verified the original synthetic target ID with no edits to the review. The notebook now checks the imported reader, repository path and session commit before starting the target scan. Section 3 reports whether the target ID is configured. After a session restart, rerun sections 1–4 with the original reviewed target ID. Wait for explicit verification before beginning section 5.
