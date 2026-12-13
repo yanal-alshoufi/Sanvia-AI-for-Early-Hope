@@ -456,8 +456,7 @@ def test_unproven_cbis_full_image_blocks(releases, problem):
     assert all(row["series"] != "1.2.0" for row in rows)
 
 
-@pytest.mark.parametrize("problem", [None, "view", "side", "status", "patient", "release", "exception", "cc"])
-def test_inbreast_ml_requires_release_and_independent_view_agreement(releases, problem):
+def ml_filename_fixture(releases, problem=None):
     cfg = releases["sources"]["INbreast"]
     path = Path(cfg["root"]) / "INbreast_patient_crosswalk.csv"
     frame = pd.read_csv(path, dtype=str)
@@ -480,12 +479,33 @@ def test_inbreast_ml_requires_release_and_independent_view_agreement(releases, p
         frame.loc[2, "original_dicom_filename"] = frame.loc[2, "original_dicom_filename"].replace("_CC_", "_ML_")
         frame.loc[2, "verification_status"] = "patient_side_view_match"
     frame.to_csv(path, index=False)
+    return len(frame)
+
+
+def test_release_rules_in_full_source_audit(releases, tmp_path):
+    # Audit progress labels differ from the version identifiers used by direct readers.
+    missing_series_fixture(releases)
+    ml_filename_fixture(releases)
+    out = tmp_path / "release-audit"
+    audit_sources(releases, TASKS, out, set())
+    cbis = load_json(out / "CBIS-DDSM/linkage.json")["statistics"]
+    inbreast = load_json(out / "INbreast/linkage.json")["statistics"]
+    assert cbis["meta_resolutions"] == {"full": 1, "derivative": 2}
+    assert inbreast["ml_resolutions"] == 2
+    assert cbis["unmatched"] == inbreast["unmatched"] == 0
+    assert (cbis["linked"], inbreast["linked"]) == (16, 12)
+
+
+@pytest.mark.parametrize("problem", [None, "view", "side", "status", "patient", "release", "exception", "cc"])
+def test_inbreast_ml_requires_release_and_independent_view_agreement(releases, problem):
+    expected_rows = ml_filename_fixture(releases, problem)
+    cfg = releases["sources"]["INbreast"]
     adapter = adapter_for("INbreast", cfg)
     rows = adapter.records()
     if problem:
-        assert adapter.errors and len(rows) < len(frame)
+        assert adapter.errors and len(rows) < expected_rows
     else:
-        assert not adapter.errors and len(rows) == len(frame)
+        assert not adapter.errors and len(rows) == expected_rows
         assert adapter.stats["ml_resolutions"] == 2
         assert rows[0]["view"] == rows[3]["view"] == "MLO"
         assert rows[0]["side"] == "L" and rows[0]["crosswalk"]["academic_laterality"] == "R"

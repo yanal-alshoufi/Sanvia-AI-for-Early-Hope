@@ -166,6 +166,15 @@ sources:
 
 Restart Colab and rerun sections 1–4 in AUDIT mode with the existing reviewed target ID, `FRESH_TARGET_SCAN=False`, `ACCEPTED_AUDIT=None` and training off. Wait for target verification. Run sections 5–6 against the new source code. Keep earlier private reports intact. A metadata-only check against an earlier file inventory cannot verify the current files, recompute duplicates or establish eligible class counts. Recheck the root candidate table after the newly linked images enter the scan. A difference-hash match requires investigation even when the byte and decoded hashes differ. Leave the audit unaccepted if any issue remains, including missing CMMD evidence.
 
+During section 5 check the release line before each source pixel scan. The configured release controls linkage even when progress uses the shorter collection name. For the documented exports, expect the following checks before quarantine. Differences require private investigation. These counts are not eligibility thresholds.
+
+| Release | Linked full files | Unmatched files | Additional evidence |
+|---|---:|---:|---|
+| `cbis-jpeg-v1` | 3,103 | 0 | 3,568 case rows. Series metadata resolves 246 full images and 320 excluded derivatives. |
+| `inbreast-png-v1` | 410 | 0 | 206 ML filename resolutions. Verify the view totals above. |
+
+Section 6 reports candidate rows per check. For a given digest the root report records one representative matching target file per source image. For source-to-VinDr development difference hashes, the second table counts every possible image pair using the full development inventory. If two source files share a hash with three development files, review all six possible pairs. Inspect the matching digest in `vindr_development_integrity.csv` privately. The table excludes official VinDr test images. A candidate count does not establish duplicate identity or authorize an exclusion or acceptance decision.
+
 ### Acceptance checklist
 
 1. Review `audits/<key>/report.md`, root and source `critical_issues.json`, `linkage.json`, `inventory.csv`, `unmatched.csv` and original annotations. Reconcile every difference from the expected release totals above. Those totals are manual review checks. No unresolved schema, join, corruption or identity issue may remain.

@@ -29,7 +29,7 @@ class Raster(Adapter):
         for key in ("correspondence", "aliases"):
             if cfg.get(key):
                 self.annotations.append(dict(role=key, path=cfg[key]))
-        self.source_name = cfg["version"]
+        self.source_name = cfg["version"]  # Progress label only. The audit sets it to the collection name.
         self.workers = 3
         self.directory = local_path(self.root, cfg["image_dir"])
         self.events = []
@@ -86,6 +86,15 @@ class Raster(Adapter):
             linked_rows=len(records),
             rejected_rows=sum(bool(e.get("rejected")) for e in self.events),
         )
+        LOG.info(
+            "%s | release %s | %d linked files, %d unmatched | series resolutions %s | ML resolutions %d",
+            self.source_name,
+            self.cfg["version"],
+            self.stats["linked"],
+            self.stats["unmatched"],
+            dict(self.stats.get("meta_resolutions", {})),
+            self.stats.get("ml_resolutions", 0),
+        )
         save_json(dict(schema=self.schema, statistics=self.stats, events=self.events, errors=self.errors), out / "linkage.json")
         for key, rows in dict(inventory=inventory, unmatched=unmatched, linkage_events=self.events, **self.extra).items():
             pd.DataFrame(rows if rows else {"reason": []}).to_csv(out / (key + ".csv"), index=False)
@@ -120,7 +129,7 @@ class CBISJPEG(Raster):
             rel = "/".join(path.parts[-2:])
             folder = path.parent.name
             uid = row["SeriesInstanceUID"]
-            if not description and self.source_name == "cbis-jpeg-v1" and len(series[uid]) == 1:
+            if not description and self.cfg["version"] == "cbis-jpeg-v1" and len(series[uid]) == 1:
                 entry = series[uid][0]
                 study = row.get("StudyInstanceUID")
                 series_role = roles.get(entry.get("SeriesDescription", "").lower())
@@ -335,7 +344,7 @@ class INbreastPNG(Raster):
             # ML is a filename token in this export only, never a general view synonym.
             token = parts[4] if len(parts) >= 5 else ""
             ml_match = (
-                self.source_name == "inbreast-png-v1"
+                self.cfg["version"] == "inbreast-png-v1"
                 and token == "ML"
                 and view == "MLO"
                 and x["academic_view"].upper() == view

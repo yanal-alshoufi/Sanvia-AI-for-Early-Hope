@@ -2,6 +2,14 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Release checks in the full source audit
+
+The direct-reader check at `4b4ad3b` missed an integration defect. The audit assigned a human-readable progress label before linking records. Both release-specific rules had tested that label, so they never ran through section 5. The readers now use the configured version. Each source logs the release and linkage results before pixel processing. The integration regression reproduces both failures on the previous code and passes with the fix.
+
+A read-only replay of the linkage portion of `build_source` with the source tables and prior inventories reproduced the expected counts in [the audit guide](stage2.md#rechecking-a-blocked-source-audit-after-a-reader-update). It stopped before reading pixels. Section 6 now counts all matching VinDr development files per source difference hash, including matches beyond the representative stored in the root table. The existing acceptance block remains in force. No new real image audit, CMMD verification or training is claimed.
+
+Verification passed for 172 tests with seven dependency warnings, Ruff, compilation, the 20-cell synthetic notebook, CLI smoke and reviewed synthetic V2 replay with one and three source workers. Missing CMMD evidence still blocked both fresh and cached synthetic audits. The aggregate similarity display was also checked against the previous private reports without opening images.
+
 ## External release linkage after blocked source review
 
 The CBIS JPEG reader now checks missing series descriptions against unique MG series metadata, directory contents and the original case evidence. It records excluded derivatives separately. The INbreast reader resolves the release-specific ML filename token only with corroborated MLO labels and records the existing laterality discrepancy. Both paths write private provenance. No accepted target rules, CMMD correspondence requirements or duplicate gates changed.

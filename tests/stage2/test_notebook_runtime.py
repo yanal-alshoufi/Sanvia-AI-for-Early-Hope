@@ -61,3 +61,25 @@ def test_audit_summary_counts_candidates_without_identifiers(tmp_path):
     assert list(shown[0].columns) == ["dataset", "other", "kind", "rows"]
     assert shown[0].set_index("kind")["rows"].to_dict() == {"difference_hash": 2, "decoded_sha256": 1}
     assert not env["audit_ok"]
+
+
+def test_audit_summary_includes_all_vindr_development_matches(tmp_path):
+    import pandas as pd
+
+    (tmp_path / "duplicate_candidates.csv").write_text(
+        "dataset,other,kind,image,digest\n"
+        "source,VinDr development,difference_hash,a,0007\n"
+        "source,VinDr development,difference_hash,b,0007\n"
+        "source,VinDr manifest,sha256,c,0007\n"
+        "VinDr development,VinDr development,difference_hash,d,0007\n"
+    )
+    dev = tmp_path / "vindr_development_integrity.csv"
+    dev.write_text("difference_hash\n0007\n0007\n0007\n7\n")
+    shown = []
+    env = dict(audit_dir=tmp_path, cfg={"enabled_sources": []}, pd=pd, display=shown.append, audit_ok=False)
+    exec(CELLS["run-6"], env)
+    assert shown[1].to_dict("index") == {"source": {"source_images": 2, "distinct_hashes": 1, "possible_pairs": 6}}
+    assert not env["audit_ok"]
+    dev.write_text("difference_hash\n7\n")
+    with pytest.raises(ValueError, match="Candidate digest missing"):
+        exec(CELLS["run-6"], env)
