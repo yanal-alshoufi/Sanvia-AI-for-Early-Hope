@@ -307,10 +307,10 @@ def test_audit_review_across_sessions(releases, tmp_path, conflicted):
     releases.update(conflicted)
     review = Benchmark(ROOT, releases, "cpu")
     summary = review.target.review["summary"]
-    assert summary["decisions"]["sha256"] == summary["decisions"]["decoded_sha256"] == {"retain_distinct_ids": 2}
+    assert summary["decisions"]["sha256"] == summary["decisions"]["decoded_sha256"] == {"retain_distinct_ids": 6}
     assert summary["decisions"]["difference_hash"]["screened_cross_split_similarity"] == 1
-    assert summary["retained"]["train"]["samples"] == 44
-    assert summary["retained"]["validation"]["samples"] == 8
+    assert summary["retained"]["train"]["samples"] == 42
+    assert summary["retained"]["validation"]["samples"] == 6
     with pytest.raises(ValueError, match="accepted_target"):
         review.execute("audit")
     assert not review.audit_dir.exists()

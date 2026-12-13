@@ -5,7 +5,7 @@ The Stage 2 feature branch adds sequential and joint supervised source training,
 ## Quick start (Google Colab)
 
 1. Open [Sanvia_Stage2_Domain_Adaptation.ipynb](notebooks/Sanvia_Stage2_Domain_Adaptation.ipynb) from `stage2-domain-adaptation` in a CPU runtime. Keep AUDIT mode and training disabled.
-2. Run sections 1–4. Review the [private clean target evidence](docs/stage2.md#clean-target-review) before entering `ACCEPTED_TARGET` and rerunning sections 3–4. Stage 1 stays read-only. If `b7b86b7` stopped on duplicate candidates, [reuse compatible pixel checks](docs/stage2.md#reusing-a-target-review-on-drive) by keeping both IDs unset, the original Drive paths and `FRESH_TARGET_SCAN=False`.
+2. Run sections 1–4. For an existing V2 scan, [reuse the same folder](docs/stage2.md#within-partition-label-review) with both acceptance IDs unset and `FRESH_TARGET_SCAN=False`. Review the per-class counts and masked labels. Enter the effective `target_id` shown in section 4 in `ACCEPTED_TARGET` and rerun sections 3–4. Stage 1 stays read-only.
 3. Continue to sections 5–8 for CBIS-DDSM, CMMD and INbreast. Review source evidence separately. Keep all private outputs outside Git.
 
 For a synthetic Stage 2 check, run `sanvia-stage2 smoke-test --output /tmp/sanvia-stage2`. The following layout and original benchmark details describe Stage 1. Do not rerun Stage 1 preparation on the archive.

@@ -2,11 +2,28 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Within-partition label decisions in the existing V2 folder
+
+The [label review](stage2.md#within-partition-label-review) supersedes the earlier decision to count distinct-ID duplicates separately. It binds one compact decision file to the existing authenticated V2 scan. The effective identity covers the scan ID, label code, study selection, omitted rows, separate BI-RADS and density masks, class counts and train-only fits. The original scan ID cannot initiate source auditing with changed labels. Earlier image evidence, official test records and all historical outputs remain intact.
+
+A read-only rehearsal used checksum-verified V2 metadata without opening images. Section 4 shows the study and sample totals after reconciliation and the change in each class relative to that class after image screening. Report the BI-RADS and density denominators independently. Inspect any study pair with one alternative exposure. Keep study decisions, class counts and all private evidence outside Git.
+
+**Live Colab verification, target acceptance, external release audits and real training remain pending.**
+
+### Local verification of the label review
+
+- All 140 CPU regression tests passed with seven dependency deprecation warnings. Coverage includes three-view matches, blocking ambiguous links, task-specific masks, duplicate byte changes, train-only fits and rejection of the old scan ID for changed samples.
+- The synthetic AUDIT notebook reused one existing V2 directory and verified the new ID before running three generated raster source audits. CLI review and audit re-entry passed. The original scan files remained byte-identical. A separate synthetic check verified zero gradient from masked labels and unchanged paired scores when only masked predictions changed.
+- The 20 SMOKE code cells and CLI re-entry passed. Ruff, formatting, compilation, notebook validation and cleared-output checks passed.
+- The separate synthetic Stage 1 workflow completed all six backbones and registered two synthetic models in a disposable directory. Historical model selection remains unchanged.
+
 ## VinDr target review v2
+
+This entry records the image screening step at `09fd035`. The label review above now follows it before acceptance.
 
 The [v2 procedure](stage2.md#clean-target-review) supersedes the v1 rule that every difference-hash match blocks publication. It retains exact within-partition matches with distinct study or image IDs, reports their multiplicity and blocks repeated ID pairs. It excludes both studies for cross-partition decoded equality or a precautionary second-pass match. The second pass compares every train/validation pair with a shared difference hash. The fixed 0.98 absolute correlation cutoff is a screening heuristic and requires private review. Source audit reuse is restricted to verified target group membership. External collision checks and CMMD linkage requirements remain unchanged.
 
-The earlier blocked scan reported 15,996 verified development projections and 104 cross-partition byte groups. Its initial 35 study exclusions left 3,177 training studies (6,353 breast samples, 12,706 projections) and 788 validation studies (1,575 samples, 3,150 projections). Official test assignments remain unchanged. The 71 exact retained pairs were within a partition, 67 training and four validation. The 257 shared difference-hash buckets imply 1,013 train/validation comparisons across 961 projections. These are aggregate pre-screen observations. **Real v2 counts, target acceptance and the three real source audits remain pending.** No private records or trained weights are included.
+The earlier blocked scan reported 15,996 verified development projections and 104 cross-partition byte groups. Its initial 35 study exclusions left 3,177 training studies (6,353 breast samples, 12,706 projections) and 788 validation studies (1,575 samples, 3,150 projections). Official test assignments remain unchanged. The 71 exact retained pairs were within a partition, 67 training and four validation. The 257 shared difference-hash buckets imply 1,013 train/validation comparisons across 961 projections. These are aggregate pre-screen observations. No private records or trained weights are included.
 
 ### Local verification for v2
 

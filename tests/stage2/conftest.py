@@ -34,6 +34,26 @@ def conflicted(prepared, tmp_path, request):
         for i, partition in enumerate((train, val)):
             # Two distinct studies with identical files within each partition.
             Path(partition.cc_image_path[6]).write_bytes(Path(partition.cc_image_path[4]).read_bytes())
+            if request.param == "distinct_ids":
+                # Three shared projections and one alternate exposure, with one discordant task.
+                for col, j in [("cc_image_path", 5), ("mlo_image_path", 4)]:
+                    Path(partition[col][j + 2]).write_bytes(Path(partition[col][j]).read_bytes())
+                cols = ["birads_original", "birads_encoded", "density_original", "density_encoded"]
+                for j in (4, 5):
+                    dest = rows.sample_id == partition.sample_id[j + 2]
+                    rows.loc[dest, cols] = partition.loc[j, cols].tolist()
+                    rows.loc[dest, "age"] = np.nan
+                    rows.loc[dest, "age_missing_flag"] = 1
+                task, n, names = (
+                    ("birads", 5, [f"BI-RADS {j}" for j in range(1, 6)])
+                    if i == 0
+                    else ("density", 4, [f"DENSITY {j}" for j in "ABCD"])
+                )
+                changed = (int(partition[task + "_encoded"][4]) + 1) % n
+                rows.loc[rows.sample_id == partition.sample_id[6], [task + "_encoded", task + "_original"]] = [
+                    changed,
+                    names[changed],
+                ]
             # Different intensity values with the same horizontal difference hash.
             gradient = np.tile(np.arange(64, dtype=np.uint8) * 2 + i, (80, 1))
             if i and request.param == "distinct_ids":
@@ -46,6 +66,8 @@ def conflicted(prepared, tmp_path, request):
             index.at[rel, "file_size"] = file.stat().st_size
     for i, part in enumerate((train, val)):
         index.at[test.cc_image_relpath[2 * i], "sha256"] = index.at[part.cc_image_relpath[2], "sha256"]
+    if getattr(request, "param", None) == "distinct_ids":
+        rows.to_csv(paths.splits_dir / "final_sample_manifest.csv", index=False)
     manifest_path = paths.manifests_dir / "png_image_manifest.csv"
     index.reset_index().to_csv(manifest_path, index=False)
     original = prepared["samples"]["dataset_record"]
@@ -55,6 +77,7 @@ def conflicted(prepared, tmp_path, request):
         original["csv_checksums"],
         manifest_checksum(pd.read_csv(manifest_path)),
         len(index),
+        {"sample_manifest_checksum": sha256_file(paths.splits_dir / "final_sample_manifest.csv")},
     )
     cfg["data"]["normalization"]["strategy"] = "global_window"
     td = make_training_data(

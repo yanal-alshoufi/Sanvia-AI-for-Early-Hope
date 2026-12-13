@@ -31,11 +31,15 @@ from sanvia.stage2.stage1_artifacts import (
     require,
     verify_reference,
 )
+from sanvia.stage2.target_labels import SPLITS, class_counts, reconcile
 from sanvia.stage2.target_similarity import screen_cross_split
 from sanvia.utils.config import config_hash
-from sanvia.utils.io import load_json, save_json, sha256_file
+from sanvia.utils.io import load_json, save_json, sha256_file, to_jsonable
 
 VERSION = "vindr-clean-v2"
+LABEL_REVIEW = "label_review.json"
+# Source digest of the V2 pixel scanner at 09fd035. Only the scan can be reused.
+V2_SCANNER_CODE = "b0fa9f262204636059fb56c5944f39dd78cbeb07d36aa3a97e96c568b65f5361"
 LEGACY_VERSION = "vindr-clean-v1"
 PREVIOUS_COMMIT = "b7b86b769fef0b30f6b79a326dd859e3fa15384c"
 PREVIOUS_CODE = "d3498679a10b1140f24a16973f61e279feecdeb3c4144d9da5dfa3dbb030ecf5"
@@ -54,6 +58,10 @@ BUNDLE_FILES = {
     "fitted_preprocessing.json",
     "historical_stage1.json",
 }
+
+
+def _identity(record):
+    return config_hash({k: v for k, v in record.items() if k != "target_id"}, 64)
 
 
 def verify_files(directory, review):
@@ -79,7 +87,7 @@ def pinned_review(base, accepted, code):
     require(
         provenance["policy"] == directory.parent.name
         and (
-            (provenance["policy"] == VERSION and provenance["code"] == code)
+            (provenance["policy"] == VERSION and provenance["code"] in {code, V2_SCANNER_CODE})
             or (provenance["policy"] == LEGACY_VERSION and provenance["code"] in {PREVIOUS_CODE, ORIGINAL_CODE})
         ),
         "Unrecognised scanner version. Run review-target without accepted_target.",
@@ -99,8 +107,15 @@ class ReviewedTarget:
     def verify(self, accepted):
         require(accepted, "Run review-target and set accepted_target to the reviewed target_id before source auditing")
         require(accepted == self.review["target_id"], "Target identity changed. Review the derived snapshot again.")
-        require(load_json(self.directory / "review.json") == self.review, "Target review changed")
-        verify_files(self.directory, self.review)
+        scan = load_json(self.directory / "review.json")
+        if "scan_id" in self.review:
+            label_path = self.directory / LABEL_REVIEW
+            require(not label_path.is_symlink() and load_json(label_path) == self.review, "Label review changed")
+            require(scan["target_id"] == self.review["scan_id"], "Scan identity changed")
+        else:
+            require(scan == self.review, "Target review changed")
+        require(scan["target_id"] == _identity(scan) and accepted == _identity(self.review), "Target review hash changed")
+        verify_files(self.directory, scan)
 
     def reviewed_groups(self, accepted):
         """Bind the source audit to exact membership in the user-reviewed VinDr groups."""
@@ -428,7 +443,12 @@ def write_clean(out, clean, cfg, paths, root, parent, reviewed_window=None, *, p
     td.extras["verified_png_hashes"] = {
         paths[r["relative_path"]]: r["sha256"] for r in clean.references if r["partition"] != "official_test"
     }
-    save_json(
+    save_json(_fitted(td), out / "fitted_preprocessing.json")
+    return td
+
+
+def _fitted(td):
+    return to_jsonable(
         dict(
             fitted_on="train",
             training_samples=len(td.train_df),
@@ -438,10 +458,8 @@ def write_clean(out, clean, cfg, paths, root, parent, reviewed_window=None, *, p
             age_enabled=td.age_enabled,
             age_reason=td.age_reason,
             class_weights=td.class_weights,
-        ),
-        out / "fitted_preprocessing.json",
+        )
     )
-    return td
 
 
 def _derive(repo, cfg, code, commit, out, saved):
@@ -537,6 +555,122 @@ def _derive(repo, cfg, code, commit, out, saved):
     return ReviewedTarget(snapshot, verified, development, out, review)
 
 
+def _resolve_scan(base, cfg):
+    """A scan pin authenticates input only. The effective target requires its own decision."""
+    accepted = cfg.get("accepted_target")
+    scan_id = cfg.get("target_scan_id")
+    if accepted:
+        require(isinstance(accepted, str) and re.fullmatch("[0-9a-f]{64}", accepted), "Target identity changed or malformed")
+        if not scan_id and not (base / accepted).exists() and not (base.parent / LEGACY_VERSION / accepted).exists():
+            for path in base.glob("*/" + LABEL_REVIEW):
+                if (
+                    re.fullmatch("[0-9a-f]{64}", path.parent.name)
+                    and path.resolve() == path
+                    and load_json(path).get("target_id") == accepted
+                ):
+                    return path.parent.name
+    return scan_id or accepted
+
+
+def _apply_labels(result, cfg, code):
+    """Bind a compact decision manifest to the original scan, in its existing folder."""
+    scan, folder = result.review, result.directory
+    accepted = cfg.get("accepted_target")
+    groups = scan["summary"]["retained_candidate_groups"]
+    if not (groups["decoded_sha256"] or groups["sha256"]):
+        require(not accepted or accepted == scan["target_id"], "Target identity changed")
+        return result
+
+    path = folder / LABEL_REVIEW
+    require(not path.is_symlink(), "Unsafe label review")
+    require(accepted != scan["target_id"], "Scan ID only. Set target_scan_id and clear accepted_target to review labels.")
+    prior = load_json(path) if path.exists() else None
+    if accepted:
+        require(prior and prior["target_id"] == accepted == _identity(prior), "Target identity changed or label review missing")
+        require(prior["scan_id"] == scan["target_id"] and prior["label_code"] == code, "Label policy or scan changed")
+
+    with (folder / "final_sample_manifest.csv").open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    snap = result.snapshot
+    effective, decisions = reconcile(rows, result.development, snap.data.age_enabled)
+    require(decisions, "Missing exact duplicate decisions")
+    assignments = load_json(folder / "assignments.json")
+    excluded_ids = {r["study_id"] for r in rows} - {r["study_id"] for r in effective}
+    assignments = {sid: p for sid, p in assignments.items() if sid not in excluded_ids}
+    split_id = "split-" + config_hash(dict(policy=VERSION, assignments=assignments), 64)
+    dataset = dict(
+        policy=VERSION,
+        scan_id=scan["target_id"],
+        split_id=split_id,
+        effective_rows_hash=config_hash(effective, 64),
+        decisions_hash=config_hash(decisions, 64),
+    )
+    dataset["dataset_id"] = "ds-" + config_hash(dataset, 64)
+    dataset["dataset_manifest_hash"] = config_hash(dataset, 64)
+
+    paths = {
+        r[v + "_image_relpath"]: r[v + "_image_path"]
+        for frame in (snap.data.train_df, snap.data.val_df)
+        for r in frame.to_dict("records")
+        for v in ("cc", "mlo")
+    }
+    # Recheck both members of each pair when relying on saved pixel evidence,
+    # including images subsequently omitted from loaders.
+    if accepted or cfg.get("target_scan_id"):
+        affected = {d[key] for d in decisions for key in ("study", "duplicate")}
+        for row in rows:
+            if row["final_split"] in SPLITS and row["study_id"] in affected:
+                for view in ("cc", "mlo"):
+                    rel = row[view + "_image_relpath"]
+                    require(sha256_file(Path(paths[rel])) == result.development[rel]["sha256"], "Duplicate study bytes changed")
+    # Only an explicitly accepted label review can supply the effective train-only window.
+    window = prior["fitted"]["normalizer"] if accepted else None
+    td = fit_target(
+        snap.config,
+        dataset,
+        effective,
+        paths,
+        load_json(Path(cfg["stage1_output"]) / "splits/age_report.json"),
+        reviewed_window=window,
+    )
+    # Keep the entire original scan in the external-source collision index.
+    td.extras["verified_png_hashes"] = {paths[rel]: info["sha256"] for rel, info in result.development.items()}
+
+    summary = dict(
+        scan["summary"],
+        after_image_screen=scan["summary"]["retained"],
+        retained=dict(scan["summary"]["retained"]),
+        class_counts_before=class_counts(rows),
+        class_counts=class_counts(effective),
+        duplicate_study_pairs=len(decisions),
+    )
+    for split, frame in zip(SPLITS, (td.train_df, td.val_df)):
+        summary["retained"][split] = dict(studies=int(frame.study_id.nunique()), samples=len(frame), images=2 * len(frame))
+        for task in ("birads", "density"):
+            require(frame[task + "_valid"].any(), f"No valid {split} labels for {task}")
+    review = dict(
+        dataset,
+        label_code=code,
+        decisions=decisions,
+        summary=summary,
+        fitted=_fitted(td),
+        selected=scan["selected"],
+        provenance=scan["provenance"],
+        clean_six_backbone_ranking_validated=False,
+    )
+    review["target_id"] = _identity(review)
+    if prior is not None:
+        require(review == prior, "Label review changed. Inspect the original scan and label decisions.")
+    else:
+        require(not accepted, "Missing accepted label review")
+        require(not path.with_suffix(".json.tmp").is_symlink(), "Unsafe temporary label review")
+        save_json(review, path)
+    snap.data = td
+    result.review = review
+    result.verify(accepted or review["target_id"])
+    return result
+
+
 def review_target(repo: Path, cfg: dict, code: str, commit: str) -> ReviewedTarget:
     """Replay pinned evidence or scan development files. Never overwrite reviewed artifacts."""
     check_output(cfg)
@@ -544,10 +678,12 @@ def review_target(repo: Path, cfg: dict, code: str, commit: str) -> ReviewedTarg
     require(base.resolve() == base, "Target output cannot be a symlink")
     base.mkdir(parents=True, exist_ok=True)
     accepted = cfg.get("accepted_target")
+    require(not cfg.get("target_scan_id") or isinstance(cfg["target_scan_id"], str), "Invalid target_scan_id")
     require(accepted or cfg["mode"] == "audit", "Run review-target in AUDIT and set accepted_target first")
     with FileLock(base / ".writer.lock", timeout=0):
-        require(not (accepted and cfg.get("fresh_target_scan")), "Clear accepted_target for a fresh scan")
-        saved = pinned_review(base, accepted, code) if accepted else None
+        scan_id = _resolve_scan(base, cfg)
+        require(not (scan_id and cfg.get("fresh_target_scan")), "Clear accepted_target and target_scan_id for a fresh scan")
+        saved = pinned_review(base, scan_id, code) if scan_id else None
         # Keep failed attempts private for diagnosis. Only complete bundles get a content ID.
         out = Path(tempfile.mkdtemp(prefix="attempt-", dir=base))
         try:
@@ -562,7 +698,7 @@ def review_target(repo: Path, cfg: dict, code: str, commit: str) -> ReviewedTarg
         else:
             shutil.rmtree(out)
         result.directory = dest
-        require(not accepted or accepted == target_id, "Target identity changed. Repeat review-target without accepted_target.")
+        require(not scan_id or scan_id == target_id, "Target identity changed. Repeat review-target without accepted_target.")
         require(not dest.is_symlink() and dest.is_dir(), "Reviewed target missing. Repeat review-target without accepted_target.")
         result.verify(target_id)
-        return result
+        return _apply_labels(result, cfg, code)

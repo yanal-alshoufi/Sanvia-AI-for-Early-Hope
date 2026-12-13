@@ -206,7 +206,9 @@ class Benchmark:
             historical_stage1_runs=self.snapshot.baselines,
             target_review=self.target.review if self.target else None,
             target_verification=(
-                "pinned evidence + retained SHA-256 at use" if self.cfg.get("accepted_target") else "development scan"
+                "pinned evidence + retained SHA-256 at use"
+                if self.cfg.get("accepted_target") or self.cfg.get("target_scan_id")
+                else "development scan"
             )
             if self.target
             else None,
