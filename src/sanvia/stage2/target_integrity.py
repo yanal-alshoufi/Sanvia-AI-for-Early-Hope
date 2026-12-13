@@ -40,6 +40,8 @@ VERSION = "vindr-clean-v2"
 LABEL_REVIEW = "label_review.json"
 # Source digest of the V2 pixel scanner at 09fd035. Only the scan can be reused.
 V2_SCANNER_CODE = "b0fa9f262204636059fb56c5944f39dd78cbeb07d36aa3a97e96c568b65f5361"
+# 685094d used the same target and label rules before parallel source I/O.
+V2_LABEL_CODE = "2a2f64113c9a44241416cf73ff30f0b979a167e43e9c6a59a9447ebea78353ec"
 LEGACY_VERSION = "vindr-clean-v1"
 PREVIOUS_COMMIT = "b7b86b769fef0b30f6b79a326dd859e3fa15384c"
 PREVIOUS_CODE = "d3498679a10b1140f24a16973f61e279feecdeb3c4144d9da5dfa3dbb030ecf5"
@@ -87,7 +89,7 @@ def pinned_review(base, accepted, code):
     require(
         provenance["policy"] == directory.parent.name
         and (
-            (provenance["policy"] == VERSION and provenance["code"] in {code, V2_SCANNER_CODE})
+            (provenance["policy"] == VERSION and provenance["code"] in {code, V2_SCANNER_CODE, V2_LABEL_CODE})
             or (provenance["policy"] == LEGACY_VERSION and provenance["code"] in {PREVIOUS_CODE, ORIGINAL_CODE})
         ),
         "Unrecognised scanner version. Run review-target without accepted_target.",
@@ -585,6 +587,10 @@ def _apply_labels(result, cfg, code):
     require(not path.is_symlink(), "Unsafe label review")
     require(accepted != scan["target_id"], "Scan ID only. Set target_scan_id and clear accepted_target to review labels.")
     prior = load_json(path) if path.exists() else None
+    if prior and prior.get("label_code") == V2_LABEL_CODE:
+        # Reproduce the original review identity, including all decisions and
+        # fitted parameters. Source provenance still uses the running code.
+        code = V2_LABEL_CODE
     if accepted:
         require(prior and prior["target_id"] == accepted == _identity(prior), "Target identity changed or label review missing")
         require(prior["scan_id"] == scan["target_id"] and prior["label_code"] == code, "Label policy or scan changed")

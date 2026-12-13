@@ -21,6 +21,8 @@ from sanvia.stage2.audit import audit_sources
 from sanvia.stage2.comparison import compare, handoff
 from sanvia.stage2.preprocessing import pixels, preprocess
 from sanvia.stage2.raster import Raster
+from sanvia.stage2.source_scan import LOG as SCAN_LOG
+from sanvia.stage2.source_scan import check_workers, verify_source
 from sanvia.stage2.source_training import train_source
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.stage2.target import train_target
@@ -41,6 +43,7 @@ def configuration(repo: Path, overrides: dict | None = None) -> dict:
             base["sources"][name].update(layout="dicom")
     cfg = deep_update(base, overrides or {})
     cfg["mode"] = cfg["mode"].lower()
+    check_workers(cfg["source_workers"])
     require(cfg["mode"] != "smoke" or cfg.get("synthetic"), "Use smoke-test for synthetic smoke mode")
     if cfg["mode"] == "pilot":
         cfg["source_training"].update(warmup_updates=1, train_updates=2, quotas={}, eval_every=3)
@@ -237,6 +240,7 @@ class Benchmark:
 
     def _prepare(self):
         if self.target:
+            SCAN_LOG.info("Checking reviewed VinDr evidence before source access")
             self.target.verify(self.cfg.get("accepted_target"))
         if self.data is not None:
             for name, record in self.data.items():
@@ -256,7 +260,8 @@ class Benchmark:
         if marker.exists():
             accepted = load_json(marker)
             data = {}
-            for s in self.cfg["enabled_sources"]:
+            for index, s in enumerate(self.cfg["enabled_sources"], 1):
+                SCAN_LOG.info("[%d/%d] %s | verifying saved audit", index, len(self.cfg["enabled_sources"]), s)
                 folder = self.audit_dir / s
                 require(
                     not load_json(self.audit_dir / "critical_issues.json") and not load_json(folder / "critical_issues.json"),
@@ -275,16 +280,13 @@ class Benchmark:
                     "Source annotations changed. Configure a new source version and audit.",
                 )
                 if isinstance(adapter, Raster):
+                    adapter.source_name, adapter.workers = s, self.cfg["source_workers"]
                     adapter.discover()
                     require(
                         config_hash(sorted(adapter.files), 64) == record["discovery_hash"],
                         f"{s} file list changed. Bump its version and audit.",
                     )
-                for entry in record["file_inventory"].values():
-                    require(
-                        sha256_file(adapter.root / entry["path"]) == entry["sha256"],
-                        f"Source image changed since audit: {entry['path']}",
-                    )
+                verify_source(s, adapter.root, record["file_inventory"], self.cfg["source_workers"])
                 data[s] = record
             self.data = data
         else:
@@ -298,6 +300,7 @@ class Benchmark:
                 reviewed_groups=self.target.reviewed_groups(self.cfg["accepted_target"]) if self.target else None,
             )
             save_json({s: d["fingerprint"] for s, d in self.data.items()}, marker)
+        SCAN_LOG.info("Source checks passed | writing review and previews")
         self.audit_id = config_hash(dict(directory=self.audit_dir.name, manifest=load_json(marker)), 64)
         save_json(dict(audit_id=self.audit_id, budget=self.budget_review()), self.out / "review.json")
         save_json(self.provenance(), self.out / "reproducibility_report.json")

@@ -17,6 +17,7 @@ from sklearn.model_selection import train_test_split
 from sanvia.stage2.adapters import adapter_for
 from sanvia.stage2.integrity import coverage, inventory
 from sanvia.stage2.raster import Raster
+from sanvia.stage2.source_scan import LOG, check_workers
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.utils.config import config_hash
 from sanvia.utils.io import load_json, save_json, sha256_file
@@ -84,7 +85,9 @@ def save_table(out: Path, name: str, rows: list[dict], columns=()) -> None:
     pd.DataFrame(rows, columns=None if rows else columns).to_csv(out / (name + ".csv"), index=False)
 
 
-def build_source(name: str, cfg: dict, tasks: dict, out: Path, seed: int, fraction: float, *, collect=False) -> dict:
+def build_source(
+    name: str, cfg: dict, tasks: dict, out: Path, seed: int, fraction: float, *, collect=False, workers=3, checkpoint=None
+) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tasks = {k: t for k, t in sorted(tasks.items()) if t.get("enabled", True) or k in cfg.get("enable_tasks", [])}
     require(tasks and set(cfg.get("enable_tasks", [])) <= tasks.keys(), f"Unknown or empty tasks for {name}")
@@ -99,14 +102,19 @@ def build_source(name: str, cfg: dict, tasks: dict, out: Path, seed: int, fracti
         )
     adapter = adapter_for(name, cfg)
     raster = isinstance(adapter, Raster)
+    if raster:
+        adapter.source_name, adapter.workers = name, workers
     rows = []
     try:
+        LOG.info("%s | discovering files and linking annotations", name)
         rows = adapter.records()
     finally:
         if raster:
             adapter.report(out, rows)
     issues = list(dict.fromkeys(adapter.errors)) if raster else []
-    scanned, duplicate_rows = inventory(rows, adapter.root, raster, issues)
+    LOG.info("%s | %d annotation rows, %d linkage issues | checking full images", name, len(rows), len(issues))
+    scanned, duplicate_rows = inventory(rows, adapter.root, raster, issues, workers=workers, checkpoint=checkpoint, name=name)
+    LOG.info("%s | building splits, checking labels and writing private reports", name)
     save_table(out, "file_integrity", list(scanned.values()), ["image", "quarantine"])
     save_table(out, "duplicate_candidates", duplicate_rows, ["kind", "digest", "images"])
     save_table(out, "original_annotations", rows)
@@ -431,7 +439,10 @@ def audit_sources(
                     )
                 )
     report = ["# Private source audit", "", "Cross-collection patient identity cannot be verified from anonymized IDs.", ""]
-    for name in cfg["enabled_sources"]:
+    workers = cfg.get("source_workers", 3)
+    check_workers(workers)
+    for index, name in enumerate(cfg["enabled_sources"], 1):
+        LOG.info("[%d/%d] %s | starting source audit", index, len(cfg["enabled_sources"]), name)
         source = cfg["sources"][name]
         try:
             data = build_source(
@@ -442,6 +453,8 @@ def audit_sources(
                 cfg["split_seed"],
                 cfg["validation_fraction"],
                 collect=True,
+                workers=workers,
+                checkpoint=out / name / "partial",
             )
 
             local_issues = load_json(out / name / "critical_issues.json")
@@ -481,6 +494,13 @@ def audit_sources(
                             )
                         )
             result[name] = data
+            LOG.info(
+                "%s | %d files scanned, %d quarantined, %d issues",
+                name,
+                stats["scanned"],
+                stats["quarantined"],
+                len(local_issues),
+            )
         except (
             ValueError,
             KeyError,
@@ -492,8 +512,10 @@ def audit_sources(
             ImportError,
             BadZipFile,
         ) as exc:
+            LOG.warning("%s | source blocked, continuing audit", name)
             issues.append(f"{name}: {exc}")
             save_json([str(exc)], out / name / "critical_issues.json")
+    LOG.info("Cross-dataset checks | %d candidate collisions | finalizing reports", len(collisions))
     if collisions:
         issues.append("Exact or candidate cross-dataset or VinDr development image duplicates require review")
     save_table(out, "duplicate_candidates", collisions, ["dataset", "image", "other", "other_image", "kind", "digest"])

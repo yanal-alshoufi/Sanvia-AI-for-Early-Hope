@@ -142,3 +142,14 @@ def test_existing_v2_scan_one_compact_review_and_masked_replay(conflicted, monke
     with pytest.raises(ValueError, match="Label review changed"):
         new.target.verify(review["target_id"])
     assert load_json(folder / "review.json") == old.review
+
+
+@pytest.mark.parametrize("conflicted", ["distinct_ids"], indirect=True)
+def test_pre_parallel_target_pin_recomputes_same_identity(conflicted):
+    cfg = configuration(ROOT, conflicted)
+    old = ti.review_target(ROOT, cfg, ti.V2_LABEL_CODE, "685094d")
+    accepted = old.review["target_id"]
+    replay = Benchmark(ROOT, dict(cfg, accepted_target=accepted), "cpu")
+    assert replay.code != old.review["label_code"]
+    assert replay.target.review == old.review
+    assert replay.snapshot.data.split_id == old.snapshot.data.split_id

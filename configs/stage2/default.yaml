@@ -2,6 +2,7 @@ mode: audit
 target_scan_id: null
 accepted_target: null
 target_workers: 3
+source_workers: 3
 fresh_target_scan: false
 accepted_audit: null
 minimum_gpu_free_gib: 2

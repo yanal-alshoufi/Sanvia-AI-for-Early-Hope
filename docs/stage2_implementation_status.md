@@ -2,6 +2,16 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Source audit progress and recovery
+
+[Section 5](stage2.md#source-progress-and-recovery-in-section-5) overlaps raster discovery, full-image integrity checks and reopening of accepted source inventories. The default is three workers. Reports give per-source discovery counts, file throughput, separate pass estimates and a count of reverified cached images. Source images are processed in batches of up to 64, and the coordinator merges results in input order. Partial JSON files contain metadata and checksums only. A fresh correspondence check and a current byte hash are required before reusing cached pixel evidence.
+
+The compatible target from `685094d` retains its original ID after full review reconstruction. A new source code fingerprint separates source audits from earlier evidence. No changes were made to CMMD correspondence, alias, quarantine or eligibility criteria.
+
+Local notebook checks used a synthetic V2 review from the previous code. Source audit and replay with different worker counts produced the same audit ID. Without CMMD correspondence, the first run and a second run using cached pixel evidence both blocked after scanning all three synthetic sources. No acceptance marker was written in that case. Drive throughput and real external source acceptance remain unverified.
+
+All 148 CPU regression tests passed with seven dependency warnings. Coverage includes interruption and resume, byte changes, invalid correspondence, corrupted batches, path containment and serial versus parallel identity. All 20 synthetic SMOKE cells, CLI re-entry, Ruff, compilation and notebook validation passed. A local simulation using 96 tiny PNG files with 30 ms added per read gave median scan times of 3.62 s with one worker and 1.15 s with three over three runs per setting. This measures simulated latency only.
+
 ## Within-partition label decisions in the existing V2 folder
 
 The [label review](stage2.md#within-partition-label-review) supersedes the earlier decision to count distinct-ID duplicates separately. It binds one compact decision file to the existing authenticated V2 scan. The effective identity covers the scan ID, label code, study selection, omitted rows, separate BI-RADS and density masks, class counts and train-only fits. The original scan ID cannot initiate source auditing with changed labels. Earlier image evidence, official test records and all historical outputs remain intact.

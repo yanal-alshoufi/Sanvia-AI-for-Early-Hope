@@ -9,6 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from sanvia.stage2.adapters import SIDES, Adapter, table
+from sanvia.stage2.source_scan import LOG, discover_rasters
 from sanvia.stage2.stage1_artifacts import local_path, require
 from sanvia.utils.io import save_json
 
@@ -28,6 +29,8 @@ class Raster(Adapter):
         for key in ("correspondence", "aliases"):
             if cfg.get(key):
                 self.annotations.append(dict(role=key, path=cfg[key]))
+        self.source_name = cfg["version"]
+        self.workers = 3
         self.directory = local_path(self.root, cfg["image_dir"])
         self.events = []
         self.errors = []
@@ -42,13 +45,10 @@ class Raster(Adapter):
 
     def discover(self):
         require(self.directory.is_dir(), f"Missing source folder {self.directory}")
-        for path in sorted(self.directory.rglob("*")):
-            if path.suffix.lower() in {".png", ".jpeg", ".jpg"} and path.is_file():
-                rel = path.relative_to(self.directory).as_posix()
-                require(
-                    rel not in self.files and path.resolve().is_relative_to(self.directory), f"Unsafe or ambiguous file {rel}"
-                )
-                self.files[rel] = path
+        for path in discover_rasters(self.directory, self.source_name, self.workers):
+            rel = path.relative_to(self.directory).as_posix()
+            require(rel not in self.files, f"Ambiguous file {rel}")
+            self.files[rel] = path
         require(self.files, f"No source images under {self.directory}")
 
     def rows(self, role, required, sheet=None):
@@ -59,6 +59,7 @@ class Raster(Adapter):
             require(len(entries) == 1, f"Configure exactly one {role} table")
             entry = entries[0]
         path = self.annotation_path(entry)
+        LOG.info("%s | linking annotation table %s", self.source_name, entry.get("role", "cases"))
         frame = table(path, set(), sheet=sheet)
         self.schema[path.name] = dict(rows=len(frame), columns=list(frame), sheet=sheet)
         missing = set(required) - set(frame)
