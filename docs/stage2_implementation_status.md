@@ -2,6 +2,12 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Colab session consistency
+
+Reproduced the section 4 label review mismatch on synthetic data by loading the target reader from `685094d` in memory, updating the checkout to `9d67398` and selecting the saved scan with an unset acceptance field. The updated reader verified the original synthetic target ID with no edits to the review. The notebook now checks the imported reader, repository path and session commit before starting the target scan. Section 3 reports whether the target ID is configured. After a session restart, rerun sections 1–4 with the original reviewed target ID. Wait for explicit verification before beginning section 5.
+
+The runtime guard changes no source code fingerprints or target policy. All 23 focused runtime and target regression tests passed. Synthetic notebook runs covered accepted replay and rejection of missing CMMD evidence. The live Colab session still requires a restart and verification.
+
 ## Source audit progress and recovery
 
 [Section 5](stage2.md#source-progress-and-recovery-in-section-5) overlaps raster discovery, full-image integrity checks and reopening of accepted source inventories. The default is three workers. Reports give per-source discovery counts, file throughput, separate pass estimates and a count of reverified cached images. Source images are processed in batches of up to 64, and the coordinator merges results in input order. Partial JSON files contain metadata and checksums only. A fresh correspondence check and a current byte hash are required before reusing cached pixel evidence.
