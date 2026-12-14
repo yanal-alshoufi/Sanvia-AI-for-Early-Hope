@@ -294,33 +294,14 @@ class SourceReview:
             return frame
 
     def show(self, key):
-        import matplotlib.pyplot as plt
+        from sanvia.stage2.review_display import show_pair
 
-        self.viewed.discard(key)
+        show_pair(self, key)
 
-        pair = self.pairs[key]
-        require(not exact(pair) and not test_member(pair), "Exact or test record. Do not open.")
-        images = [self._pixels(r) for r in pair]
-        scores = compare(*(thumbnail(x) for x in images))
-        prior = self.scores.get(key)
-        # Permit only numerical roundoff on different CPU builds. Both original byte hashes
-        # were just required, and only the recorded evidence goes into a decision.
-        matches = prior is None and scores is None
-        if prior and scores:
-            matches = prior["mirrored"] == scores["mirrored"] and all(
-                abs(prior[k] - scores[k]) <= 1e-5 for k in ("ssim", "ncc", "support")
-            )
-        require(key in self.scores and matches, "Score changed or missing. Check evidence.")
-        fig, axes = plt.subplots(1, 2, figsize=(13, 9))
-        for ax, r, x in zip(axes, pair, images, strict=True):
-            ax.imshow(x, cmap="gray")
-            ax.set_title(r["dataset"])
-            ax.axis("off")
-        fig.tight_layout()
-        plt.show()
-        plt.close(fig)
-        self.viewed.add(key)
-        print(key[:12], scores)
+    def confirm_visible(self, key):
+        from sanvia.stage2.review_display import confirm_visible
+
+        confirm_visible(self, key)
 
     def decide(self, key, decision, reviewer, reason):
         pair = self.pairs[key]
@@ -364,60 +345,6 @@ class SourceReview:
         return path
 
     def panel(self, reviewer, priority_only=False):
-        """One explicit human choice per pair. Skip leaves the candidate pending."""
-        import ipywidgets as w
-        from IPython.display import display
+        from sanvia.stage2.review_display import panel
 
-        require(reviewer.strip(), "Provide a private reviewer code")
-        frame = self.table()
-        if priority_only:
-            frame = frame[frame.priority <= 1]
-        keys = frame.loc[frame.status.isin(["review", "insufficient"]), "pair_id"].tolist()
-        if not keys:
-            print("No scored pairs pending in this queue. Check the full table for unresolved candidates.")
-            return
-        step = w.BoundedIntText(value=1, min=1, max=len(keys), description="Pair")
-        view = w.Output()
-        note = w.Text(description="Evidence", placeholder="What distinguishes these images?")
-        status = w.Label()
-        different = w.Button(description="Distinct | مختلفة", disabled=True)
-        hold = w.Button(description="Hold | عزل", disabled=True)
-        skip = w.Button(description="Skip | تأجيل")
-        current = [None]
-
-        def render(*_):
-            current[0] = None
-            different.disabled = hold.disabled = True
-            key = keys[step.value - 1]
-            status.value = f"{step.value} / {len(keys)}   {key[:12]}"
-            note.value = ""
-            view.clear_output(wait=True)
-            with view:
-                if key in self.votes:
-                    print("Already saved", self.votes[key]["decision"])
-                    return
-                self.show(key)
-            if key in self.viewed:
-                current[0] = key
-                different.disabled = self.scores[key] is None
-                hold.disabled = False
-
-        def choose(button):
-            key = current[0]
-            if button != skip:
-                if key is None or not note.value.strip():
-                    status.value = "Review both images and enter evidence before saving."
-                    return
-                self.decide(key, "distinct" if button == different else "quarantine", reviewer, note.value)
-                current[0] = None
-            if step.value < len(keys):
-                step.value += 1
-            else:
-                different.disabled = hold.disabled = True
-                status.value = "End of this queue. Check outstanding pairs before sealing."
-
-        step.observe(render, names="value")
-        for button in [different, hold, skip]:
-            button.on_click(choose)
-        display(w.VBox([w.HBox([step, status]), view, note, w.HBox([different, hold, skip])]))
-        render()
+        panel(self, reviewer, priority_only)

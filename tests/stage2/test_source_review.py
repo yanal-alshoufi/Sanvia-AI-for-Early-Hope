@@ -144,13 +144,13 @@ def test_private_review_replay_preserves_target_and_cmmd(releases, conflicted, t
     key = before[before.status == "review"].iloc[0].pair_id
     with pytest.raises(ValueError, match="Distinct"):
         r.decide(key, "distinct", "R", "checked")
-    monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
     r.show(key)
     with monkeypatch.context() as mp:
         mp.setattr(Path, "read_bytes", lambda _: b"wrong bytes")
         with pytest.raises(ValueError, match="image changed"):
             r.show(key)
     r.show(key)
+    r.confirm_visible(key)
     r.decide(key, "distinct", "R", "Different texture")
     again = SourceReview(b, b.audit_dir.name)
     assert again.votes[key]["decision"] == "distinct"
@@ -199,11 +199,11 @@ def test_distinct_after_review_and_new_audit_only(releases, conflicted, monkeypa
     with pytest.raises(ValueError, match="cross-dataset"):
         b.execute("audit")
     review = SourceReview(b, b.audit_dir.name)
-    monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
     review.score()
     for key, pair in review.pairs.items():
         if not exact(pair):
             review.show(key)
+            review.confirm_visible(key)
             review.decide(key, "distinct", "Test", "Simulated distinct synthetic samples")
     pin = review.seal()
     assert not (b.audit_dir / "accepted.json").exists()
