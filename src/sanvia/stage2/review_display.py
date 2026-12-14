@@ -39,7 +39,6 @@ def _check_score(review, key, features):
     require(matches, "Score changed or missing. Check evidence.")
 
 
-
 def _png(images):
     # Keep the entire field of view and original orientation. The foreground crops
     # and horizontal reflection used for scoring never enter the displayed image.
@@ -288,7 +287,8 @@ def grouped_panel(review, reviewer, width=3):
             pending = frame[~frame.status.isin(["distinct", "quarantine", "exact"])]
             status.value = (
                 f"Pending {len(pending)}. Rerun for skips or check unscored and protected pairs."
-                if len(pending) else "No pending pairs. Check the counts and seal in 6D. No audit accepted."
+                if len(pending)
+                else "No pending pairs. Check the counts and seal in 6D. No audit accepted."
             )
             return
         anchor, keys = pages[index]

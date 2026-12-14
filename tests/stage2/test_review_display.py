@@ -114,9 +114,7 @@ def test_pages_and_shared_reference(example):
     review._pixels = read
     review.lock = nullcontext()
     review._load = lambda: None
-    review.table = lambda: pd.DataFrame(
-        [dict(pair_id=k, status=review.votes.get(k, "review")) for k in review.pairs]
-    )
+    review.table = lambda: pd.DataFrame([dict(pair_id=k, status=review.votes.get(k, "review")) for k in review.pairs])
     viewer.grouped_panel(review, "tester")
     _, body, status = outputs[-1].children
     bar, grid, save = body.children

@@ -2,6 +2,14 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## CMMD private pixel replay in section 6E
+
+Added a disabled-by-default TCIA evidence pass using the sealed review and the original audited CMMD inventory. The study-level check compares every PNG to each DICOM, records only exact decoded reconstructions as candidates and requires one-to-one assignment. Evidence is resumable after PNG byte and cache checks. The queue's prior patient holds and independent CMMD exclusions remain in force. This step does not alter historical artifacts, assign pathology, write correspondence or authorize training.
+
+The focused regression suite covers crop replay, a single changed pixel, reordered views, duplicate candidates, SOP reuse, malformed identifiers and tags, protected partitions, inventory checks, sealed decisions, pausing and tamper detection. The original converter is undocumented. The search can miss a valid crop. Full-cohort replay, independent evidence review, reviewed correspondence, a new versioned audit and eligibility checks remain outstanding.
+
+Validation covered 185 existing tests and 15 new replay tests. The two original DVC failures from a read-only site cache passed with a writable DVC_SITE_CACHE_DIR. Synthetic checks passed for the 24-cell notebook, CLI smoke, source audit across worker counts and blocked CMMD cache replay. No real training or acceptance was performed.
+
 ## Full pending queue in section 6C
 
 The optional grouped panel reuses one checked reference projection for up to three comparisons on the same page. Each edge appears once per pass and requires its own explicit choice. The panel checks both file fingerprints and replays the saved score in the original pair order. The reviewer can enlarge each comparison. Saving uses the existing per-pair validation and private decision log. Previously saved votes are preserved on resume. Skips stay pending. Section 6D reports unresolved cases including those outside the visible queue. Neither the similarity threshold nor the experimental Hamming radius clears any records. The existing exact-match, test-access and audit restrictions remain in force.
