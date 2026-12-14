@@ -2,6 +2,10 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Full pending queue in section 6C
+
+The optional grouped panel reuses one checked reference projection for up to three comparisons on the same page. Each edge appears once per pass and requires its own explicit choice. The panel checks both file fingerprints and replays the saved score in the original pair order. The reviewer can enlarge each comparison. Saving uses the existing per-pair validation and private decision log. Previously saved votes are preserved on resume. Skips stay pending. Section 6D reports unresolved cases including those outside the visible queue. Neither the similarity threshold nor the experimental Hamming radius clears any records. The existing exact-match, test-access and audit restrictions remain in force.
+
 ## Section 6C review without typing a note
 
 After visual confirmation, Distinct and Hold save immediately. Static D and H have the same effect. Skip leaves the pair pending. The existing reason field stores `visual_choice/distinct` or `visual_choice/quarantine`, so prior clients can read new votes and prior written notes remain intact. These codes record only the choice. Image and score checks, restrictions on exact and test pairs, and audit acceptance requirements remain unchanged.
