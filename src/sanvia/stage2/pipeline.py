@@ -21,6 +21,7 @@ from sanvia.stage2.audit import audit_sources
 from sanvia.stage2.comparison import compare, handoff
 from sanvia.stage2.preprocessing import pixels, preprocess
 from sanvia.stage2.raster import Raster
+from sanvia.stage2.source_pairs import load_votes
 from sanvia.stage2.source_scan import LOG as SCAN_LOG
 from sanvia.stage2.source_scan import check_workers, verify_source
 from sanvia.stage2.source_training import train_source
@@ -198,6 +199,7 @@ class Benchmark:
             fraction=cfg["validation_fraction"],
             target=self.snapshot.data.dataset_manifest_hash,
             accepted_target=cfg.get("accepted_target"),
+            source_review_id=cfg.get("source_review_id"),
         )
         self.audit_dir = self.out / "audit" if cfg.get("synthetic") else output / "audits" / config_hash(policy, 24)
         self.audit_id = None
@@ -239,6 +241,7 @@ class Benchmark:
         )
 
     def _prepare(self):
+        load_votes(self.cfg)  # Recheck the pinned private artifact on accepted replay as well.
         if self.target:
             SCAN_LOG.info("Checking reviewed VinDr evidence before source access")
             self.target.verify(self.cfg.get("accepted_target"))

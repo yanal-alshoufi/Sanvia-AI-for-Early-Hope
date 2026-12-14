@@ -2,6 +2,14 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Private review and source re-audit
+
+Sections 6B–6D use a previous source audit after target verification. All image pairs in each shared difference-hash bucket are enumerated, including multiple owners from the same collection. The scores rank non-exact candidates for visual inspection. Cache replay uses the original manifest fingerprints and target identity. The display rechecks the two hashes and scores. The private decision ID enters the new source audit identity. A source patient remains quarantined for any pending within-source pair or exact match. An unresolved cross-collection pair blocks acceptance. A decision cannot provide CMMD correspondence, change the VinDr split or clear exact file or pixel matches.
+
+The real private audit inventories were checked against the reviewed target. Candidate images were hash-verified before scoring. The numeric cache was reopened from the private output folder and checked against candidate membership. No visual decisions were made. The primary experiment still needs independent CMMD laterality evidence, review of candidate pairs, a new source audit and class-level coverage review. No real training or source acceptance occurred.
+
+All 178 regression tests passed with seven dependency warnings. Verification included the 23-cell synthetic notebook and CLI smoke, a resumed source audit with the same ID across worker counts, a blocked CMMD replay including section 6B, protected test access, positive-control transformations and a new synthetic audit with pinned distinct decisions. The review panel was exercised locally with simulated selections. A live Colab visual review is still pending.
+
 ## Release checks in the full source audit
 
 The direct-reader check at `4b4ad3b` missed an integration defect. The audit assigned a human-readable progress label before linking records. Both release-specific rules had tested that label, so they never ran through section 5. The readers now use the configured version. Each source logs the release and linkage results before pixel processing. The integration regression reproduces both failures on the previous code and passes with the fix.

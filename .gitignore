@@ -59,3 +59,6 @@ Sanvia_Domain_Adabtion_Datasets/
 # Private Stage 2 target snapshots and blocked attempts
 **/target_integrity/
 **/audits/
+
+# Private image similarity scores, reviewer decisions and worksheets
+**/source_reviews/

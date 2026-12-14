@@ -17,6 +17,7 @@ from sklearn.model_selection import train_test_split
 from sanvia.stage2.adapters import adapter_for
 from sanvia.stage2.integrity import coverage, inventory
 from sanvia.stage2.raster import Raster
+from sanvia.stage2.source_pairs import apply_votes, load_votes, reconcile_cross
 from sanvia.stage2.source_scan import LOG, check_workers
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.utils.config import config_hash
@@ -86,7 +87,17 @@ def save_table(out: Path, name: str, rows: list[dict], columns=()) -> None:
 
 
 def build_source(
-    name: str, cfg: dict, tasks: dict, out: Path, seed: int, fraction: float, *, collect=False, workers=3, checkpoint=None
+    name: str,
+    cfg: dict,
+    tasks: dict,
+    out: Path,
+    seed: int,
+    fraction: float,
+    *,
+    collect=False,
+    workers=3,
+    checkpoint=None,
+    votes=None,
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tasks = {k: t for k, t in sorted(tasks.items()) if t.get("enabled", True) or k in cfg.get("enable_tasks", [])}
@@ -114,6 +125,8 @@ def build_source(
     issues = list(dict.fromkeys(adapter.errors)) if raster else []
     LOG.info("%s | %d annotation rows, %d linkage issues | checking full images", name, len(rows), len(issues))
     scanned, duplicate_rows = inventory(rows, adapter.root, raster, issues, workers=workers, checkpoint=checkpoint, name=name)
+    if raster and votes:
+        apply_votes(name, scanned, votes)
     LOG.info("%s | building splits, checking labels and writing private reports", name)
     save_table(out, "file_integrity", list(scanned.values()), ["image", "quarantine"])
     save_table(out, "duplicate_candidates", duplicate_rows, ["kind", "digest", "images"])
@@ -409,6 +422,7 @@ def audit_sources(
 ) -> dict:
     """Persist readable failure reports even if a source cannot be decoded or joined."""
     out.mkdir(parents=True, exist_ok=True)
+    votes = load_votes(cfg)
     result = {}
     issues = []
     collisions = []
@@ -455,6 +469,7 @@ def audit_sources(
                 collect=True,
                 workers=workers,
                 checkpoint=out / name / "partial",
+                votes=votes,
             )
 
             local_issues = load_json(out / name / "critical_issues.json")
@@ -516,7 +531,14 @@ def audit_sources(
             issues.append(f"{name}: {exc}")
             save_json([str(exc)], out / name / "critical_issues.json")
     LOG.info("Cross-dataset checks | %d candidate collisions | finalizing reports", len(collisions))
-    if collisions:
+    pairs, pending = reconcile_cross({n: d["file_inventory"] for n, d in result.items()}, development, votes)
+    save_json(dict(source_review_id=cfg.get("source_review_id"), pairs=pairs), out / "all_similarity_pairs.json")
+    # The compact CSV includes one representative per source hit. Resolve a digest
+    # only after checking the full Cartesian product, including other source owners.
+    for row in collisions:
+        cleared = row["kind"] == "difference_hash" and row["dataset"] in result and row["digest"] not in pending and bool(votes)
+        row["status"] = "reviewed" if cleared else "blocked"
+    if pending or any(row["status"] == "blocked" for row in collisions):
         issues.append("Exact or candidate cross-dataset or VinDr development image duplicates require review")
     save_table(out, "duplicate_candidates", collisions, ["dataset", "image", "other", "other_image", "kind", "digest"])
     save_json(issues, out / "critical_issues.json")
