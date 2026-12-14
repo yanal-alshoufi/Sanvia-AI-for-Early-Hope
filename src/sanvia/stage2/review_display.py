@@ -72,6 +72,12 @@ def confirm_visible(review, key):
     review.viewed.add(key)
 
 
+def _save_choice(review, key, decision, reviewer):
+    confirm_visible(review, key)
+    # Keep the existing record format without inventing a written observation.
+    review.decide(key, decision, reviewer, f"visual_choice/{decision}")
+
+
 def _pending(review, priority_only):
     frame = review.table()
     if priority_only:
@@ -96,7 +102,6 @@ def panel(review, reviewer, priority_only=False):
     view = w.Image(format="png", layout=w.Layout(width="100%", max_width="1528px", height="auto"))
     scores = w.Label()
     visible = w.Checkbox(value=False, description="أرى الصورتين | Both images visible", disabled=True, indent=False)
-    note = w.Text(description="Evidence", placeholder="What distinguishes these images?", layout=w.Layout(width="95%"))
     different = w.Button(description="Distinct | مختلفة", disabled=True)
     hold = w.Button(description="Hold | عزل", disabled=True)
     skip = w.Button(description="Skip | تأجيل")
@@ -110,7 +115,6 @@ def panel(review, reviewer, priority_only=False):
             and current == review._display_key
             and visible.value
             and bool(view.value)
-            and bool(note.value.strip())
         )
         hold.disabled = not valid
         different.disabled = not valid or review.scores[current] is None
@@ -122,7 +126,7 @@ def panel(review, reviewer, priority_only=False):
         different.disabled = hold.disabled = visible.disabled = True
         visible.value = False
         view.value = b""
-        note.value = scores.value = ""
+        scores.value = ""
 
     def render(*_):
         nonlocal current
@@ -148,9 +152,8 @@ def panel(review, reviewer, priority_only=False):
             if button.disabled:
                 return
             different.disabled = hold.disabled = True
-            confirm_visible(review, key)
             try:
-                review.decide(key, "distinct" if button == different else "quarantine", reviewer, note.value)
+                _save_choice(review, key, "distinct" if button == different else "quarantine", reviewer)
             except Exception as exc:
                 _clear(review)
                 visible.value = False
@@ -164,11 +167,10 @@ def panel(review, reviewer, priority_only=False):
 
     step.observe(render, names="value")
     visible.observe(update, names="value")
-    note.observe(update, names="value")
     retry.on_click(render)
     for button in (different, hold, skip):
         button.on_click(choose)
-    display(w.VBox([w.HBox([step, retry]), status, view, scores, visible, note, w.HBox([different, hold, skip])]))
+    display(w.VBox([w.HBox([step, retry]), status, view, scores, visible, w.HBox([different, hold, skip])]))
     render()
 
 
@@ -182,7 +184,7 @@ def static_review(review, reviewer, priority_only=False):
         clear_output(wait=True)
         print(f"Pair {index} / {len(keys)}")
         show_pair(review, key)
-        choice = input("Both images visible? D = distinct, H = hold, S = skip, Enter = stop: ").strip().lower()
+        choice = input("If both visible, D = distinct or H = hold saves immediately. S = skip, Enter = stop: ").strip().lower()
         if choice == "s":
             continue
         if choice not in {"d", "h"}:
@@ -190,10 +192,6 @@ def static_review(review, reviewer, priority_only=False):
         if choice == "d" and review.scores[key] is None:
             print("Insufficient score evidence. No decision saved.")
             break
-        reason = input("Evidence (leave blank to stop without saving): ").strip()
-        if not reason:
-            break
-        confirm_visible(review, key)
-        review.decide(key, "distinct" if choice == "d" else "quarantine", reviewer, reason)
+        _save_choice(review, key, "distinct" if choice == "d" else "quarantine", reviewer)
     _clear(review)
     print("Review paused or complete. Check outstanding pairs before sealing.")

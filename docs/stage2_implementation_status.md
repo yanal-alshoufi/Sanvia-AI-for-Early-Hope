@@ -2,11 +2,15 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Section 6C review without typing a note
+
+After visual confirmation, Distinct and Hold save immediately. Static D and H have the same effect. Skip leaves the pair pending. The existing reason field stores `visual_choice/distinct` or `visual_choice/quarantine`, so prior clients can read new votes and prior written notes remain intact. These codes record only the choice. Image and score checks, restrictions on exact and test pairs, and audit acceptance requirements remain unchanged.
+
 ## Section 6C image display
 
-A text-only Colab panel could mark a pair as viewed when the plotting backend produced no visible image. The viewer now sends one in-memory PNG containing both full projections to an image widget or directly to notebook output. Panel decisions require a visibility confirmation and a note. Navigation clears the previous preview and confirmation. Static review uses a typed choice and reason. Display rechecks the two file hashes and the saved score. The change preserves the existing queue, decisions and source audit requirements. No image files are written by the viewer. Notebook output can contain private pixels and must be cleared before sharing.
+A text-only Colab panel could mark a pair as viewed when the plotting backend produced no visible image. The viewer now sends one in-memory PNG containing both full projections to an image widget or directly to notebook output. Panel decisions require a visibility confirmation. Navigation clears the previous preview and confirmation. Static review uses a single typed choice. Display rechecks the two file hashes and the saved score. The change preserves the existing queue, decisions and source audit requirements. No image files are written by the viewer. Notebook output can contain private pixels and must be cleared before sharing.
 
-The 13 focused tests passed, including checks on actual PNG pixels in both halves, disabled actions, a failed reload, pause and test-image refusal. A Jupyter kernel running with the previous review class and a noninteractive plotting backend emitted a 1528 × 1120 inline PNG and a widget view using synthetic projections. The 23-cell notebook smoke, CLI smoke, source audit replay across worker counts and blocked CMMD replay passed on synthetic data. Live Colab visibility still requires confirmation by the private reviewer.
+The initial 13 focused tests passed, including checks on actual PNG pixels in both halves, disabled actions, a failed reload, pause and test-image refusal. A Jupyter kernel running with the previous review class and a noninteractive plotting backend emitted a 1528 × 1120 inline PNG and a widget view using synthetic projections. The 23-cell notebook smoke, CLI smoke, source audit replay across worker counts and blocked CMMD replay passed on synthetic data. Live Colab visibility still requires confirmation by the private reviewer.
 
 ## Private review and source re-audit
 
