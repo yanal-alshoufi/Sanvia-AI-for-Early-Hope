@@ -196,10 +196,17 @@ def test_sealed_review_to_private_replay_no_auto_mapping(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "CMMDPNG", lambda _: SimpleNamespace(rows=lambda *args: []))
     monkeypatch.setattr(m, "_inventory", lambda *args: [(SERIES, rows())])
     calls = []
+    content = archive()
+    raw = images()[0]
+    crop = raw[5:-5, 5:-5]
+    converted = cv2.resize(
+        (crop.astype(float) / crop.max() * 255).astype(np.uint8), raw.shape[::-1], interpolation=cv2.INTER_AREA
+    )
+    review._pixels = lambda r: (converted if r["image"] == "0" else images()[1]).astype(np.float32) / 255
 
     def get(session, url, **kwargs):
         calls.append(url)
-        return SimpleNamespace(content=archive(), raise_for_status=lambda: None, json=lambda: [])
+        return SimpleNamespace(content=content, raise_for_status=lambda: None, json=lambda: [])
 
     monkeypatch.setattr(m.requests.Session, "get", get)
     assert m.run_cmmd_replay(review, pin)["candidate_images"] == 2
@@ -208,7 +215,7 @@ def test_sealed_review_to_private_replay_no_auto_mapping(tmp_path, monkeypatch):
     # protocol. The new run must still check the sealed votes and PNG bytes.
     root = tmp_path / "cmmd_replay"
     (current,) = root.glob("*/protocol.json")
-    prior = dict(m.load_json(current), code=m.BOUNDED_CODE)
+    prior = dict(m.load_json(current), code=m.BOUNDED_CODE, fallback=m.BOUNDED)
     dest = root / m.config_hash(prior, 64)
     m.save_json(prior, dest / "protocol.json")
     (study,) = (p for p in current.parent.glob("*.json") if p != current)
@@ -220,11 +227,31 @@ def test_sealed_review_to_private_replay_no_auto_mapping(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="before series download"):
         m.run_cmmd_replay(review, pin, limit=None, require_cached=1)
     assert calls.count(m.API + "getImage") == 1
+    with pytest.raises(ValueError, match="No prior"):
+        m.run_cmmd_replay(review, pin, limit=None, retry_indices=[1])
+    assert calls.count(m.API + "getImage") == 1
+    wide = dict(prior, code=m.WIDE_CODE)
+    folder = root / m.config_hash(wide, 64)
+    m.save_json(wide, folder / "protocol.json")
+    record["run"] = folder.name
+    old = folder / study.name
+    m.save_json(dict(record=record, checksum=m.config_hash(record, 64)), old)
+    with pytest.raises(ValueError, match="no cached miss"):
+        m.run_cmmd_replay(review, pin, limit=None, retry_indices=[1])
+    record["results"][0]["hits"] = []
+    m.save_json(dict(record=record, checksum=m.config_hash(record, 64)), old)
+    before = old.read_bytes()
+    assert m.run_cmmd_replay(review, pin, limit=None, retry_indices=[1])["candidate_images"] == 2
+    assert m.run_cmmd_replay(review, pin, limit=None, retry_indices=[1])["cached_studies"] == 1
+    assert m.run_cmmd_replay(review, pin, limit=None, require_cached=1)["candidate_images"] == 2
+    assert old.read_bytes() == before
+    with pytest.raises(ValueError, match="outside"):
+        m.run_cmmd_replay(review, pin, limit=None, retry_indices=[2])
     assert not any(p.suffix in {".csv", ".dcm", ".png", ".zip"} for p in tmp_path.rglob("*"))
     review.votes = {}
     with pytest.raises(ValueError, match="stale"):
         m.run_cmmd_replay(review, pin)
-    assert len(calls) == 5
+    assert calls.count(m.API + "getImage") == 2
 
 
 def retry_fixture():
@@ -427,3 +454,29 @@ def test_bounded_cache_including_misses_and_supplements_resumes_without_fetch(tm
     supplement = path.with_suffix(f".{m.BOUNDED_CODE}.frame-peak.json")
     m.save_json(dict(retry=data, checksum=m.config_hash(data, 64)), supplement)
     assert resume(None) == (m._merge_retry(base, hits), True)
+
+
+@pytest.mark.parametrize("indices", [[], [0], [-1], [1, 1], [True], [1.5]])
+def test_invalid_retry_selection(indices):
+    with pytest.raises(ValueError, match="one-based"):
+        m.run_cmmd_replay(None, None, limit=None, retry_indices=indices)
+
+
+@pytest.mark.parametrize("w", [160, 128])
+def test_simple_ratio_resize_only_exact_after_full_replay(w):
+    a = np.random.default_rng(52).integers(0, 245, size=(288, 320), dtype=np.uint8)
+    a = cv2.GaussianBlur(a, (9, 9), 1.8)
+    crop = a[:, 4 : 4 + w]
+    b = cv2.resize((crop.astype(float) / crop.max() * 255).astype(np.uint8), a.shape[::-1], interpolation=cv2.INTER_AREA)
+    assert w in m._fractions(320)
+    meta = dict(sop_uid="a")
+    entry = dict(image="x", sha256="file", hits=[], pixels_sha256=m.hashlib.sha256(b).hexdigest())
+    if w == 160:
+        assert w not in m._sizes(b, extended=True)
+        assert not m._match([entry], [b], [(a, meta)], extended=True)[0]["hits"]
+    record = dict(originals=[meta], results=[entry])
+    hits = m._retry(record, [b], [(a, meta)])
+    assert hits[0][0]["xywh"] == [4, 0, w, 288]
+    b[42, 23] ^= 1
+    entry["pixels_sha256"] = m.hashlib.sha256(b).hexdigest()
+    assert m._retry(record, [b], [(a, meta)]) == [[]]

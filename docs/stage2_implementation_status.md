@@ -2,6 +2,14 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## CMMD targeted retry for missed crop sizes
+
+Section 6E can revisit selected one-based positions in the original eligible queue. It checks the sealed review, the source inventory and cached evidence, then retries only PNGs without a hit against all originals in their study. Additional candidate dimensions cover simple resize ratios whose spectral peaks can be weak. Exact full-frame output equality, unique SOP use and whole-study holds remain mandatory. New evidence is stored separately and compatible results from `4c73fe6` remain reusable. Targeted counts cover just the selected studies. A full cache check revalidates cross-study uniqueness.
+
+All 185 general and 39 focused replay tests passed, as did the 24-cell synthetic notebook, CLI smoke, worker-count replay and blocked CMMD audit. Tests cover fractional dimensions, a changed output pixel, invalid retry selections, immutable prior evidence and reuse without another download.
+
+This expansion was developed on unresolved cases. Success on those cases cannot estimate coverage on another dataset. Review of clinical side discrepancies, independent verification of the mapping, a new source audit and eligibility decisions remain outstanding. No source approval or training on real data occurred.
+
 ## CMMD unsigned 16-bit originals and protected resume
 
 Section 6E supports unsigned 16/16 MONOCHROME2 alongside 8/8. The matcher retains native samples for exact replay, records the 16-bit source depth and still requires complete equality with the audited 8-bit PNG. The wider input uses crop or frame peaks only. Other encodings or inconsistent tags halt processing. Whole-study holds, sealed decisions and independent mapping review remain in force. The protected prefix option stops before any new series download within the specified number of completed studies. Compatible records and bounded retry supplements from `51b2d45` are read in place.

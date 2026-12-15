@@ -32,6 +32,9 @@ BOUNDED = "cmmd-bounded-divisor-area-v1"
 # 51b2d45 already ran the bounded retry on fresh studies and saved separate
 # supplements for earlier studies. Neither needs another 8-bit search.
 BOUNDED_CODE = "c87195347148ea25fecb86b39a61b9fd358f8240ea907d88ca6233473c96f959"
+# 4c73fe6 verified unsigned 16-bit sources and stored immutable study evidence.
+WIDE_CODE = "4000bf14664f27083a39c1b141e0f17cf0ff5c2caa5121c1be08740ebc157e70"
+FRACTIONS = "cmmd-small-denominator-crops-v1"
 VIEWS = {"399162004": "CC", "399368009": "MLO"}
 
 
@@ -176,11 +179,22 @@ def _originals(content, series):
     return images
 
 
-def _match(rows, pngs, originals, *, extended=False):
+def _fractions(n):
+    """Small integer resize ratios can have weak or aliased spectral peaks."""
+    return {round(n * k / d) for d in range(2, 6) for k in range(1, d) if round(n * k / d) >= 32}
+
+
+def _match(rows, pngs, originals, *, extended=False, fractions=False):
     results = []
     for row, png in zip(rows, pngs, strict=True):
         widths, heights = _sizes(png, extended=extended), _sizes(png.T, extended=extended)
-        sizes = [(w, h, cv2.resize(png, (w // 4, h // 4), interpolation=cv2.INTER_AREA)) for w in widths for h in heights]
+        boxes = [(w, h) for w in widths for h in heights]
+        if fractions:
+            # Existing proposals already failed on every original. Only try new boxes.
+            ws = set(widths) | _fractions(png.shape[1])
+            hs = set(heights) | _fractions(png.shape[0])
+            boxes = sorted({(w, h) for w in ws for h in hs}.difference(boxes))
+        sizes = [(w, h, cv2.resize(png, (w // 4, h // 4), interpolation=cv2.INTER_AREA)) for w, h in boxes]
         hits = []
         for raw, meta in originals:
             evidence = _replay(raw, png, sizes, extended=extended)
@@ -258,6 +272,9 @@ def _retry(record, pngs, originals):
     missed = [i for i, r in enumerate(record["results"]) if not r["hits"]]
     pending = [record["results"][i] for i in missed]
     retry = _match(pending, [pngs[i] for i in missed], originals, extended=True)
+    for j, i in enumerate(missed):
+        if not retry[j]["hits"]:
+            (retry[j],) = _match([pending[j]], [pngs[i]], originals, extended=True, fractions=True)
     require(all(a["pixels_sha256"] == b["pixels_sha256"] for a, b in zip(pending, retry, strict=True)), "Retry PNG changed")
     return [r["hits"] for r in retry]
 
@@ -291,7 +308,7 @@ def _merge_retry(record, hits):
 def _supplement(path, record, pngs, fetch):
     """Bind the extra pass to this immutable base record and this implementation."""
     code = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    for implementation, method in [(PEAK_CODE, FULL_PEAK), (BOUNDED_CODE, BOUNDED), (code, BOUNDED)]:
+    for implementation, method in [(PEAK_CODE, FULL_PEAK), (BOUNDED_CODE, BOUNDED), (WIDE_CODE, BOUNDED), (code, FRACTIONS)]:
         sidecar = path.with_suffix(f".{implementation}.frame-peak.json")
         parent = config_hash(record, 64)
         if sidecar.exists():
@@ -305,16 +322,16 @@ def _supplement(path, record, pngs, fetch):
                 "Stale or damaged CMMD retry evidence",
             )
             record = _merge_retry(record, data["hits"])
-            if method == BOUNDED or all(r["hits"] for r in record["results"]):
+            if implementation == code or all(r["hits"] for r in record["results"]):
                 return record, True
     hits = _retry(record, pngs, fetch())
     updated = _merge_retry(record, hits)
-    data = dict(parent=parent, code=code, method=BOUNDED, hits=hits)
+    data = dict(parent=parent, code=code, method=FRACTIONS, hits=hits)
     save_json(dict(retry=data, checksum=config_hash(data, 64)), sidecar)
     return updated, False
 
 
-def _study(review, session, folder, series, rows, previous=None, *, completed=None, cache_only=False):
+def _study(review, session, folder, series, rows, previous=None, *, completed=None, cache_only=False, retry_only=False):
     def fetch():
         require(not cache_only, "Required CMMD cache missing or incompatible. Stopped before series download.")
         return _fetch(session, series)
@@ -350,9 +367,12 @@ def _study(review, session, folder, series, rows, previous=None, *, completed=No
             and [r["pixels_sha256"] for r in record["results"]] == [hashlib.sha256(p).hexdigest() for p in pngs],
             "Stale or damaged CMMD evidence",
         )
+        if retry_only:
+            require(any(not r["hits"] for r in record["results"]), "Selected CMMD study has no cached miss")
         if legacy and path.parent != completed and any(not r["hits"] for r in record["results"]):
             return _supplement(path, record, pngs, fetch)
         return record, True
+    require(not retry_only, "No prior CMMD study evidence. Retry stopped before download.")
     originals = fetch()
     record = dict(
         context=context, run=folder.name, originals=[meta for _, meta in originals], results=_match(rows, pngs, originals)
@@ -363,10 +383,20 @@ def _study(review, session, folder, series, rows, previous=None, *, completed=No
     return record, False
 
 
-def run_cmmd_replay(review, pin, limit=8, *, require_cached=0):
+def run_cmmd_replay(review, pin, limit=8, *, require_cached=0, retry_indices=None):
     """Run on an existing verified SourceReview. A full pass requires explicit limit=None."""
     require(limit is None or (type(limit) is int and limit > 0), "Use a positive study count or None")
     require(type(require_cached) is int and require_cached >= 0, "Invalid CMMD cached prefix")
+    if retry_indices is not None:
+        require(
+            limit is None
+            and require_cached == 0
+            and isinstance(retry_indices, (list, tuple))
+            and retry_indices
+            and all(type(i) is int and i > 0 for i in retry_indices)
+            and len(set(retry_indices)) == len(retry_indices),
+            "Select distinct one-based CMMD retry indices with limit=None and no cached prefix",
+        )
     cfg = review.cfg
     require(cfg["mode"] == "audit" and not cfg.get("synthetic") and not cfg.get("accepted_audit"), "Unaccepted AUDIT only")
     votes = load_votes(dict(cfg, source_review_id=pin))
@@ -394,13 +424,18 @@ def run_cmmd_replay(review, pin, limit=8, *, require_cached=0):
     previous = []
     bounded = dict(protocol, code=BOUNDED_CODE, fallback=BOUNDED)
     completed = root / config_hash(bounded, 64)
-    for earlier in (bounded, dict(protocol, code=PEAK_CODE, fallback=FULL_PEAK), dict(protocol, code=BASE_CODE)):
+    for earlier in (
+        dict(protocol, code=WIDE_CODE, fallback=BOUNDED),
+        bounded,
+        dict(protocol, code=PEAK_CODE, fallback=FULL_PEAK),
+        dict(protocol, code=BASE_CODE),
+    ):
         prior = root / config_hash(earlier, 64)
         require(prior.resolve() == prior, "Unsafe CMMD base folder")
         if prior.exists():
             require(load_json(prior / "protocol.json") == earlier, "Stale CMMD base protocol")
             previous.append(prior)
-    protocol["fallback"] = BOUNDED
+    protocol["fallback"] = FRACTIONS
     folder = root / config_hash(protocol, 64)
     require(folder.resolve() == folder, "Unsafe CMMD evidence path")
     folder.mkdir(parents=True, exist_ok=True)
@@ -412,13 +447,25 @@ def run_cmmd_replay(review, pin, limit=8, *, require_cached=0):
         require(tasks, "No eligible studies for replay")
         save_json(protocol, folder / "protocol.json")
         chosen = tasks[:limit]
+        if retry_indices is not None:
+            require(max(retry_indices) <= len(tasks), "CMMD retry index outside the eligible queue")
+            chosen = [tasks[i - 1] for i in sorted(retry_indices)]
+            print("Selected retry studies only. Counts below are for this subset.", flush=True)
         print("CMMD replay | selected", len(chosen), "of", len(tasks), "| prior holds", 1775 - len(tasks), flush=True)
         require(require_cached <= len(chosen), "Required CMMD cache exceeds selected studies")
         seen = set()
         counts = Counter()
         for i, (series, rows) in enumerate(chosen, 1):
             record, reused = _study(
-                review, session, folder, series, rows, tuple(previous), completed=completed, cache_only=i <= require_cached
+                review,
+                session,
+                folder,
+                series,
+                rows,
+                tuple(previous),
+                completed=completed,
+                cache_only=i <= require_cached,
+                retry_only=retry_indices is not None,
             )
             counts["uint16_originals"] += sum(meta.get("source_bits") == 16 for meta in record["originals"])
             counts["frame_peak_images"] += sum(
