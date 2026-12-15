@@ -302,3 +302,41 @@ def test_new_study_reuses_in_memory_originals(tmp_path, monkeypatch):
     assert result["results"][0]["hits"][0]["transform"] == m.FULL_PEAK
     assert m._study(review, None, tmp_path, SERIES, rows()) == (result, True)
     assert calls == [1]
+
+
+def test_intermediate_divisor_reconstruction_must_be_byte_exact():
+    raw = images()[0]
+    raw[0, 0] = 250
+    crop = raw[5:-5, 5:-5]
+
+    def convert(d):
+        return cv2.resize((crop.astype(np.float64) / d * 255).astype(np.uint8), raw.shape[::-1], interpolation=cv2.INTER_AREA)
+
+    png = convert(217)
+    assert not np.array_equal(convert(199), png) and not np.array_equal(convert(250), png)
+    assert not m._match(rows()[:1], [png], [(raw, {})])[0]["hits"]
+    result = m._match(rows()[:1], [png], [(raw, {"sop_uid": "a"})], extended=True)
+    (hit,) = result[0]["hits"]
+    assert (hit["transform"], hit["peak"], hit["crop_peak"], hit["frame_peak"]) == (m.BOUNDED, 217, 199, 250)
+    png[22, 24] ^= 1
+    assert not m._match(rows()[:1], [png], [(raw, {})], extended=True)[0]["hits"]
+
+
+def test_narrow_crop_proposal_survives_harmonic_alias():
+    a = np.random.default_rng(123).integers(0, 220, (480, 101), dtype=np.uint8)
+    b = cv2.resize(a, (660, 500), interpolation=cv2.INTER_AREA)
+    assert 101 < 660 // 6 and 101 not in m._sizes(b)
+    assert 101 in m._sizes(b, extended=True)
+
+
+def test_reuse_prior_peak_sidecar_and_no_download(tmp_path):
+    originals, pngs, record = retry_fixture()
+    hits = m._retry(record, pngs, originals)
+    path = tmp_path / "original.json"
+    payload = dict(parent=m.config_hash(record, 64), method=m.FULL_PEAK, code=m.PEAK_CODE, hits=hits)
+    old = path.with_suffix(f".{m.PEAK_CODE}.frame-peak.json")
+    m.save_json(dict(retry=payload, checksum=m.config_hash(payload, 64)), old)
+    before = old.read_bytes()
+    result, reused = m._supplement(path, record, pngs, lambda: pytest.fail("repeat fetch"))
+    assert reused and m._unique(result["results"]) and old.read_bytes() == before
+    assert len(list(tmp_path.glob("*.json"))) == 1

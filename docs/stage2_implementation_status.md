@@ -2,6 +2,12 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## CMMD bounded scale and crop search in section 6E
+
+The zero-hit retry now proposes narrower crops and tests integer intensity divisors between the crop and frame maxima. Each hit still requires exact reconstruction of the complete PNG. The study must pass the one-to-one SOP checks. A compatible earlier study keeps its original evidence, with any extra search attached to the previous result by checksum. The notebook reports missing and ambiguous images separately. The protocol documents how to check the series and instance numbers in a candidate filename. They cannot authorize a correspondence or establish laterality.
+
+Validation passed for 185 general tests, 22 focused replay tests, the 24-cell synthetic notebook, CLI smoke, source audit replay across worker counts and the blocked CMMD case. New tests cover an intermediate divisor, a single altered pixel, a narrow crop and reuse of the previous retry evidence. The CLI smoke check passed after freeing temporary synthetic test space. The search is heuristic. Full-cohort coverage, review of side discrepancies and independent correspondence review remain open. No training on real images or source acceptance occurred.
+
 ## CMMD second pass for unmatched PNGs
 
 Section 6E now retries only projections with zero exact hits. The extra transform uses the full original frame maximum to normalize the crop, retaining the original pixel comparison and whole-study assignment rules. The previous implementation is identified by its source digest. Compatible cached studies keep their original records. The additional evidence is checksummed separately and requires the original study record. Fresh studies use one series download across both passes. The fallback was developed on the pilot misses, so the observed pilot result is not an independent estimate of cohort coverage.

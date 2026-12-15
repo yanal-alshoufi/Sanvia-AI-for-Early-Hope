@@ -26,10 +26,13 @@ METHOD = "cmmd-integer-crop-peak-u8-area-v1"
 # Immutable initial replay implementation (634c85a). Read its evidence in place.
 BASE_CODE = "624e8358f3f710846a8d99315cdbfb470ae5a894bbeb7f8bc70212fc1050e940"
 FULL_PEAK = "cmmd-frame-peak-integer-crop-u8-area-v1"
+# Read the immutable first two passes produced by 5d327a7.
+PEAK_CODE = "7b32b08ddf14664614bd0103a2f37d1874e378d4d6e094a320f59301227702ae"
+BOUNDED = "cmmd-bounded-divisor-area-v1"
 VIEWS = {"399162004": "CC", "399368009": "MLO"}
 
 
-def _sizes(image):
+def _sizes(image, *, extended=False):
     """Interpolation creates a periodic signal in mean absolute second differences.
     Search its strongest harmonic family and its reflection. This only proposes sizes.
     """
@@ -42,17 +45,45 @@ def _sizes(image):
     result = {n, n - 10}
     for f in freq[np.argsort(-strength)[:2]]:
         result.update((int(f), n - int(f)))
-    return sorted(v for v in result if v >= max(32, n // 6))
+    if extended:
+        # Harmonics can outrank the fundamental, especially for narrow crops.
+        # Add the strongest individual peaks and their reflected periods.
+        for f in np.argsort(-power[: n // 2 + 1])[:3]:
+            result.update((int(f), n - int(f)))
+    return sorted(v for v in result if v >= max(32, n // (10 if extended else 6)))
 
 
-def _replay(raw, png, sizes, *, frame_peak=False):
+def _exact_scale(crop, png, maximum, extended):
+    """Test a single global integer divisor, always checking the complete output."""
+    low = int(crop.max())
+    if low == 0:
+        return None
+    # A positive area average cannot exceed the largest scaled input.
+    # Allow one gray level of rounding in this proposal filter only.
+    high = min(maximum, low * 255 // max(1, int(png.max()) - 1)) if extended else low
+    values = np.arange(256, dtype=np.float64)
+    for divisor in range(low, high + 1):
+        lut = np.minimum(values / divisor * 255, 255).astype(np.uint8)
+        scaled = cv2.LUT(crop, lut)
+        result = cv2.resize(scaled, png.shape[::-1], interpolation=cv2.INTER_AREA)
+        if np.array_equal(result, png):
+            if divisor == low:
+                return dict(transform=METHOD, peak=low)
+            evidence = dict(transform=FULL_PEAK if divisor == maximum else BOUNDED, peak=divisor, crop_peak=low)
+            if divisor != maximum:
+                evidence["frame_peak"] = maximum
+            return evidence
+    return None
+
+
+def _replay(raw, png, sizes, *, extended=False):
     """Correlation locates a crop. Only full-resolution byte equality supplies evidence."""
     if np.array_equal(raw, png):
         return dict(transform="identity")
     if raw.shape != png.shape:
         return None
     # Propose offsets inexpensively. A missed box leaves the study unresolved.
-    maximum = int(raw.max()) if frame_peak else None
+    maximum = int(raw.max()) if extended else None
     small = cv2.resize(raw, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
     for w, h, probe in sizes:
         # A fixed five-pixel border has a known offset even for high-frequency
@@ -67,18 +98,9 @@ def _replay(raw, png, sizes, *, frame_peak=False):
             if peak < 0.9:
                 continue
         crop = raw[y : y + h, x : x + w]
-        crop_peak = int(crop.max())
-        if frame_peak and maximum == crop_peak:
-            continue  # Identical arithmetic to the first pass
-        high = maximum if frame_peak else crop_peak
-        if high == 0:
-            continue
-        scaled = (crop.astype(np.float64) / high * 255).astype(np.uint8)
-        result = cv2.resize(scaled, png.shape[::-1], interpolation=cv2.INTER_AREA)
-        if np.array_equal(result, png):
-            if frame_peak:
-                return dict(transform=FULL_PEAK, xywh=[x, y, w, h], peak=high, crop_peak=crop_peak)
-            return dict(transform=METHOD, xywh=[x, y, w, h], peak=high)
+        evidence = _exact_scale(crop, png, maximum, extended)
+        if evidence:
+            return dict(**evidence, xywh=[x, y, w, h])
     return None
 
 
@@ -129,14 +151,14 @@ def _originals(content, series):
     return images
 
 
-def _match(rows, pngs, originals, *, frame_peak=False):
+def _match(rows, pngs, originals, *, extended=False):
     results = []
     for row, png in zip(rows, pngs, strict=True):
-        widths, heights = _sizes(png), _sizes(png.T)
+        widths, heights = _sizes(png, extended=extended), _sizes(png.T, extended=extended)
         sizes = [(w, h, cv2.resize(png, (w // 4, h // 4), interpolation=cv2.INTER_AREA)) for w in widths for h in heights]
         hits = []
         for raw, meta in originals:
-            evidence = _replay(raw, png, sizes, frame_peak=frame_peak)
+            evidence = _replay(raw, png, sizes, extended=extended)
             if evidence:
                 hits.append(dict(**meta, **evidence))
         results.append(dict(image=row["image"], sha256=row["sha256"], pixels_sha256=hashlib.sha256(png).hexdigest(), hits=hits))
@@ -210,7 +232,7 @@ def _retry(record, pngs, originals):
     )
     missed = [i for i, r in enumerate(record["results"]) if not r["hits"]]
     pending = [record["results"][i] for i in missed]
-    retry = _match(pending, [pngs[i] for i in missed], originals, frame_peak=True)
+    retry = _match(pending, [pngs[i] for i in missed], originals, extended=True)
     require(all(a["pixels_sha256"] == b["pixels_sha256"] for a, b in zip(pending, retry, strict=True)), "Retry PNG changed")
     return [r["hits"] for r in retry]
 
@@ -225,8 +247,11 @@ def _merge_retry(record, hits):
             require(
                 source
                 and all(hit.get(k) == v for k, v in source.items())
-                and hit["transform"] == FULL_PEAK
-                and 0 < hit["crop_peak"] < hit["peak"] <= 255,
+                and (
+                    (hit["transform"] == FULL_PEAK and 0 < hit["crop_peak"] < hit["peak"] <= 255)
+                    or (hit["transform"] == BOUNDED and 0 < hit["crop_peak"] < hit["peak"] < hit["frame_peak"] <= 255)
+                    or (hit["transform"] == METHOD and 0 < hit["peak"] <= 255)
+                ),
                 "Invalid CMMD retry evidence",
             )
     pending = iter(hits)
@@ -236,22 +261,25 @@ def _merge_retry(record, hits):
 def _supplement(path, record, pngs, fetch):
     """Bind the extra pass to this immutable base record and this implementation."""
     code = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    sidecar = path.with_suffix(f".{code}.frame-peak.json")
-    parent = config_hash(record, 64)
-    if sidecar.exists():
-        saved = load_json(sidecar)
-        data = saved["retry"]
-        require(
-            saved["checksum"] == config_hash(data, 64)
-            and data["parent"] == parent
-            and data["code"] == code
-            and data["method"] == FULL_PEAK,
-            "Stale or damaged CMMD retry evidence",
-        )
-        return _merge_retry(record, data["hits"]), True
+    for implementation, method in [(PEAK_CODE, FULL_PEAK), (code, BOUNDED)]:
+        sidecar = path.with_suffix(f".{implementation}.frame-peak.json")
+        parent = config_hash(record, 64)
+        if sidecar.exists():
+            saved = load_json(sidecar)
+            data = saved["retry"]
+            require(
+                saved["checksum"] == config_hash(data, 64)
+                and data["parent"] == parent
+                and data["code"] == implementation
+                and data["method"] == method,
+                "Stale or damaged CMMD retry evidence",
+            )
+            record = _merge_retry(record, data["hits"])
+            if implementation == code or all(r["hits"] for r in record["results"]):
+                return record, True
     hits = _retry(record, pngs, fetch())
     updated = _merge_retry(record, hits)
-    data = dict(parent=parent, code=code, method=FULL_PEAK, hits=hits)
+    data = dict(parent=parent, code=code, method=BOUNDED, hits=hits)
     save_json(dict(retry=data, checksum=config_hash(data, 64)), sidecar)
     return updated, False
 
@@ -264,9 +292,13 @@ def _study(review, session, folder, series, rows, previous=None):
         images=[[r["image"], r["sha256"]] for r in rows],
     )
     path = folder / (config_hash(context, 64) + ".json")
-    legacy = previous is not None and (previous / path.name).is_file() and not path.exists()
-    if legacy:
-        path = previous / path.name
+    legacy = False
+    if not path.exists() and previous is not None:
+        for root in previous if isinstance(previous, tuple) else (previous,):
+            if (root / path.name).is_file():
+                path = root / path.name
+                legacy = True
+                break
     pngs = []
     for r in rows:
         pixels = review._pixels(dict(r, dataset="CMMD"))
@@ -324,12 +356,14 @@ def run_cmmd_replay(review, pin, limit=8):
         code=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     )
     root = review.folder / "cmmd_replay"
-    base = dict(protocol, code=BASE_CODE)
-    previous = root / config_hash(base, 64)
-    require(previous.resolve() == previous, "Unsafe CMMD base folder")
-    if previous.exists():
-        require(load_json(previous / "protocol.json") == base, "Stale CMMD base protocol")
-    protocol["fallback"] = FULL_PEAK
+    previous = []
+    for earlier in (dict(protocol, code=PEAK_CODE, fallback=FULL_PEAK), dict(protocol, code=BASE_CODE)):
+        prior = root / config_hash(earlier, 64)
+        require(prior.resolve() == prior, "Unsafe CMMD base folder")
+        if prior.exists():
+            require(load_json(prior / "protocol.json") == earlier, "Stale CMMD base protocol")
+            previous.append(prior)
+    protocol["fallback"] = BOUNDED
     folder = root / config_hash(protocol, 64)
     require(folder.resolve() == folder, "Unsafe CMMD evidence path")
     folder.mkdir(parents=True, exist_ok=True)
@@ -345,10 +379,15 @@ def run_cmmd_replay(review, pin, limit=8):
         seen = set()
         counts = Counter()
         for i, (series, rows) in enumerate(chosen, 1):
-            record, reused = _study(review, session, folder, series, rows, previous)
+            record, reused = _study(review, session, folder, series, rows, tuple(previous))
             counts["frame_peak_images"] += sum(
                 len(r["hits"]) == 1 and r["hits"][0]["transform"] == FULL_PEAK for r in record["results"]
             )
+            counts["bounded_scale_images"] += sum(
+                len(r["hits"]) == 1 and r["hits"][0]["transform"] == BOUNDED for r in record["results"]
+            )
+            counts["no_hit_images"] += sum(not r["hits"] for r in record["results"])
+            counts["ambiguous_images"] += sum(len(r["hits"]) > 1 for r in record["results"])
             for m in record["originals"]:
                 require(m["sop_uid"] not in seen, "SOP reused across studies. Stop.")
                 seen.add(m["sop_uid"])
