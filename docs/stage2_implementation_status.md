@@ -2,6 +2,12 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## CMMD second pass for unmatched PNGs
+
+Section 6E now retries only projections with zero exact hits. The extra transform uses the full original frame maximum to normalize the crop, retaining the original pixel comparison and whole-study assignment rules. The previous implementation is identified by its source digest. Compatible cached studies keep their original records. The additional evidence is checksummed separately and requires the original study record. Fresh studies use one series download across both passes. The fallback was developed on the pilot misses, so the observed pilot result is not an independent estimate of cohort coverage.
+
+The 185 general tests and 19 replay tests passed. Regression cases cover an intensity peak outside the crop, a one-pixel near miss, ambiguous hits, changed originals, immutable cache reuse, mismatched parent evidence and a single download for a new study. The notebook and CLI synthetic smoke tests, audit replay across worker counts and blocked CMMD replay passed. Full-cohort evaluation and independent review of laterality, including TOMPEI correction notes, are still outstanding. No correspondence publication, source acceptance or real training occurred.
+
 ## CMMD private pixel replay in section 6E
 
 Added a disabled-by-default TCIA evidence pass using the sealed review and the original audited CMMD inventory. The study-level check compares every PNG to each DICOM, records only exact decoded reconstructions as candidates and requires one-to-one assignment. Evidence is resumable after PNG byte and cache checks. The queue's prior patient holds and independent CMMD exclusions remain in force. This step does not alter historical artifacts, assign pathology, write correspondence or authorize training.

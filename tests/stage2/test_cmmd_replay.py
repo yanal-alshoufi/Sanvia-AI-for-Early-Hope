@@ -205,3 +205,100 @@ def test_sealed_review_to_private_replay_no_auto_mapping(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="stale"):
         m.run_cmmd_replay(review, pin)
     assert len(calls) == 3
+
+
+def retry_fixture():
+    """The maximum is outside the crop in the first original only."""
+    originals = m._originals(archive(), SERIES)
+    raw = originals[0][0].copy()
+    raw[0, 0] = 246
+    originals[0] = (raw, originals[0][1])
+    normalized = (raw.astype(np.float64) / raw.max() * 255).astype(np.uint8)
+    png = cv2.resize(normalized[5:-5, 5:-5], raw.shape[::-1], interpolation=cv2.INTER_AREA)
+    pngs = [png, originals[1][0]]
+    base = dict(results=m._match(rows(), pngs, originals), originals=[v for _, v in originals])
+    assert [len(r["hits"]) for r in base["results"]] == [0, 1]
+    return originals, pngs, base
+
+
+def test_frame_peak_retry_exact_and_no_elimination():
+    originals, pngs, base = retry_fixture()
+    hits = m._retry(base, {0: pngs[0]}, originals[::-1])
+    assert len(hits) == len(hits[0]) == 1
+    hit = hits[0][0]
+    assert hit["transform"] == m.FULL_PEAK and hit["peak"] == 246 and hit["crop_peak"] == 199
+    updated = m._merge_retry(base, hits)
+    assert m._unique(updated["results"]) and not m._unique(base["results"])
+    assert updated["results"][1] == base["results"][1]
+    pngs[0][51, 33] ^= 1
+    with pytest.raises(ValueError, match="PNG changed"):
+        m._retry(base, pngs, originals)
+    changed = dict(base, results=m._match(rows(), pngs, originals))
+    assert m._retry(changed, pngs, originals) == [[]]
+
+
+def test_retry_checks_every_sop_and_does_not_break_ties():
+    originals, pngs, base = retry_fixture()
+    extra = (originals[0][0], dict(originals[0][1], sop_uid="another"))
+    more = dict(base, originals=[*base["originals"], extra[1]])
+    hits = m._retry(more, pngs, [*originals, extra])
+    assert len(hits[0]) == 2
+    assert not m._unique(m._merge_retry(more, hits)["results"])
+    assert m._retry(m._merge_retry(more, hits), {}, [*originals, extra]) == []
+    with pytest.raises(ValueError, match="originals changed"):
+        m._retry(base, pngs, [originals[0], extra])
+    with pytest.raises(ValueError, match="Invalid CMMD retry"):
+        m._merge_retry(base, hits)
+
+
+def test_legacy_retry_is_additive_and_resume_does_not_download(tmp_path, monkeypatch):
+    originals, pngs, base = retry_fixture()
+    prior = tmp_path / "before"
+    now = tmp_path / "after"
+    current = rows()
+    context = dict(
+        series_uid=SERIES["SeriesInstanceUID"],
+        study_uid=SERIES["StudyInstanceUID"],
+        patient_id=SERIES["PatientID"],
+        images=[[r["image"], r["sha256"]] for r in current],
+    )
+    base.update(context=context, run=prior.name)
+    path = prior / (m.config_hash(context, 64) + ".json")
+    m.save_json(dict(record=base, checksum=m.config_hash(base, 64)), path)
+    before = path.read_bytes()
+    review = SimpleNamespace(_pixels=lambda r: pngs[int(r["image"])].astype(np.float32) / 255)
+    calls = []
+
+    def get(session, series):
+        calls.append(series)
+        return originals
+
+    monkeypatch.setattr(m, "_fetch", get)
+
+    def run():
+        return m._study(review, None, now, SERIES, current, previous=prior)
+
+    updated, reused = run()
+    assert not reused and m._unique(updated["results"])
+    assert run() == (updated, True) and calls == [SERIES]
+    assert before == path.read_bytes()
+    (supplement,) = prior.glob("*.frame-peak.json")
+    cached = m.load_json(supplement)
+    cached["retry"]["parent"] = "changed"
+    cached["checksum"] = m.config_hash(cached["retry"], 64)
+    m.save_json(cached, supplement)
+    with pytest.raises(ValueError, match="damaged"):
+        run()
+    assert calls == [SERIES] and path.read_bytes() == before
+
+
+def test_new_study_reuses_in_memory_originals(tmp_path, monkeypatch):
+    originals, pngs, _ = retry_fixture()
+    calls = []
+    monkeypatch.setattr(m, "_fetch", lambda *args: calls.append(1) or originals)
+    review = SimpleNamespace(_pixels=lambda r: pngs[int(r["image"])].astype(np.float32) / 255)
+    result, reused = m._study(review, None, tmp_path, SERIES, rows())
+    assert not reused and m._unique(result["results"])
+    assert result["results"][0]["hits"][0]["transform"] == m.FULL_PEAK
+    assert m._study(review, None, tmp_path, SERIES, rows()) == (result, True)
+    assert calls == [1]

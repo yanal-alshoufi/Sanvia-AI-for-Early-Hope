@@ -23,6 +23,9 @@ from sanvia.utils.io import load_json, save_json
 
 API = "https://nbia.cancerimagingarchive.net/nbia-api/services/v1/"
 METHOD = "cmmd-integer-crop-peak-u8-area-v1"
+# Immutable initial replay implementation (634c85a). Read its evidence in place.
+BASE_CODE = "624e8358f3f710846a8d99315cdbfb470ae5a894bbeb7f8bc70212fc1050e940"
+FULL_PEAK = "cmmd-frame-peak-integer-crop-u8-area-v1"
 VIEWS = {"399162004": "CC", "399368009": "MLO"}
 
 
@@ -42,13 +45,14 @@ def _sizes(image):
     return sorted(v for v in result if v >= max(32, n // 6))
 
 
-def _replay(raw, png, sizes):
+def _replay(raw, png, sizes, *, frame_peak=False):
     """Correlation locates a crop. Only full-resolution byte equality supplies evidence."""
     if np.array_equal(raw, png):
         return dict(transform="identity")
     if raw.shape != png.shape:
         return None
     # Propose offsets inexpensively. A missed box leaves the study unresolved.
+    maximum = int(raw.max()) if frame_peak else None
     small = cv2.resize(raw, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
     for w, h, probe in sizes:
         # A fixed five-pixel border has a known offset even for high-frequency
@@ -63,12 +67,17 @@ def _replay(raw, png, sizes):
             if peak < 0.9:
                 continue
         crop = raw[y : y + h, x : x + w]
-        high = int(crop.max())
+        crop_peak = int(crop.max())
+        if frame_peak and maximum == crop_peak:
+            continue  # Identical arithmetic to the first pass
+        high = maximum if frame_peak else crop_peak
         if high == 0:
             continue
         scaled = (crop.astype(np.float64) / high * 255).astype(np.uint8)
         result = cv2.resize(scaled, png.shape[::-1], interpolation=cv2.INTER_AREA)
         if np.array_equal(result, png):
+            if frame_peak:
+                return dict(transform=FULL_PEAK, xywh=[x, y, w, h], peak=high, crop_peak=crop_peak)
             return dict(transform=METHOD, xywh=[x, y, w, h], peak=high)
     return None
 
@@ -120,14 +129,14 @@ def _originals(content, series):
     return images
 
 
-def _match(rows, pngs, originals):
+def _match(rows, pngs, originals, *, frame_peak=False):
     results = []
     for row, png in zip(rows, pngs, strict=True):
         widths, heights = _sizes(png), _sizes(png.T)
         sizes = [(w, h, cv2.resize(png, (w // 4, h // 4), interpolation=cv2.INTER_AREA)) for w in widths for h in heights]
         hits = []
         for raw, meta in originals:
-            evidence = _replay(raw, png, sizes)
+            evidence = _replay(raw, png, sizes, frame_peak=frame_peak)
             if evidence:
                 hits.append(dict(**meta, **evidence))
         results.append(dict(image=row["image"], sha256=row["sha256"], pixels_sha256=hashlib.sha256(png).hexdigest(), hits=hits))
@@ -187,14 +196,77 @@ def _inventory(review, series, digest):
     return [t for i in range(max(map(len, halves))) for part in halves for t in part[i : i + 1]]
 
 
-def _study(review, session, folder, series, rows):
+def _fetch(session, series):
+    response = session.get(API + "getImage", params={"SeriesInstanceUID": series["SeriesInstanceUID"]}, timeout=(15, 120))
+    response.raise_for_status()
+    return _originals(response.content, series)
+
+
+def _retry(record, pngs, originals):
+    """Only zero-hit PNGs enter the second pass, each against every original."""
+    require(
+        sorted((v for _, v in originals), key=lambda v: v["sop_uid"]) == sorted(record["originals"], key=lambda v: v["sop_uid"]),
+        "TCIA originals changed since first pass",
+    )
+    missed = [i for i, r in enumerate(record["results"]) if not r["hits"]]
+    pending = [record["results"][i] for i in missed]
+    retry = _match(pending, [pngs[i] for i in missed], originals, frame_peak=True)
+    require(all(a["pixels_sha256"] == b["pixels_sha256"] for a, b in zip(pending, retry, strict=True)), "Retry PNG changed")
+    return [r["hits"] for r in retry]
+
+
+def _merge_retry(record, hits):
+    previous = record["results"]
+    require(len(hits) == sum(not r["hits"] for r in previous), "Incomplete CMMD retry")
+    originals = {m["sop_uid"]: m for m in record["originals"]}
+    for group in hits:
+        for hit in group:
+            source = originals.get(hit["sop_uid"])
+            require(
+                source
+                and all(hit.get(k) == v for k, v in source.items())
+                and hit["transform"] == FULL_PEAK
+                and 0 < hit["crop_peak"] < hit["peak"] <= 255,
+                "Invalid CMMD retry evidence",
+            )
+    pending = iter(hits)
+    return dict(record, results=[r if r["hits"] else dict(r, hits=next(pending)) for r in previous])
+
+
+def _supplement(path, record, pngs, fetch):
+    """Bind the extra pass to this immutable base record and this implementation."""
+    code = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    sidecar = path.with_suffix(f".{code}.frame-peak.json")
+    parent = config_hash(record, 64)
+    if sidecar.exists():
+        saved = load_json(sidecar)
+        data = saved["retry"]
+        require(
+            saved["checksum"] == config_hash(data, 64)
+            and data["parent"] == parent
+            and data["code"] == code
+            and data["method"] == FULL_PEAK,
+            "Stale or damaged CMMD retry evidence",
+        )
+        return _merge_retry(record, data["hits"]), True
+    hits = _retry(record, pngs, fetch())
+    updated = _merge_retry(record, hits)
+    data = dict(parent=parent, code=code, method=FULL_PEAK, hits=hits)
+    save_json(dict(retry=data, checksum=config_hash(data, 64)), sidecar)
+    return updated, False
+
+
+def _study(review, session, folder, series, rows, previous=None):
     context = dict(
         series_uid=series["SeriesInstanceUID"],
         study_uid=series["StudyInstanceUID"],
         patient_id=series["PatientID"],
-        images=[(r["image"], r["sha256"]) for r in rows],
+        images=[[r["image"], r["sha256"]] for r in rows],
     )
     path = folder / (config_hash(context, 64) + ".json")
+    legacy = previous is not None and (previous / path.name).is_file() and not path.exists()
+    if legacy:
+        path = previous / path.name
     pngs = []
     for r in rows:
         pixels = review._pixels(dict(r, dataset="CMMD"))
@@ -207,17 +279,20 @@ def _study(review, session, folder, series, rows):
         require(
             config_hash(record, 64) == cached["checksum"]
             and config_hash(record["context"], 64) == path.stem
-            and record["run"] == folder.name
+            and record["run"] == path.parent.name
+            and [[r["image"], r["sha256"]] for r in record["results"]] == context["images"]
             and [r["pixels_sha256"] for r in record["results"]] == [hashlib.sha256(p).hexdigest() for p in pngs],
             "Stale or damaged CMMD evidence",
         )
+        if legacy and any(not r["hits"] for r in record["results"]):
+            return _supplement(path, record, pngs, lambda: _fetch(session, series))
         return record, True
-    response = session.get(API + "getImage", params={"SeriesInstanceUID": series["SeriesInstanceUID"]}, timeout=(15, 120))
-    response.raise_for_status()
-    originals = _originals(response.content, series)
+    originals = _fetch(session, series)
     record = dict(
         context=context, run=folder.name, originals=[meta for _, meta in originals], results=_match(rows, pngs, originals)
     )
+    if any(not r["hits"] for r in record["results"]):
+        record = _merge_retry(record, _retry(record, pngs, originals))
     save_json(dict(record=record, checksum=config_hash(record, 64)), path)
     return record, False
 
@@ -248,7 +323,14 @@ def run_cmmd_replay(review, pin, limit=8):
         pydicom=pydicom.__version__,
         code=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     )
-    folder = review.folder / "cmmd_replay" / config_hash(protocol, 64)
+    root = review.folder / "cmmd_replay"
+    base = dict(protocol, code=BASE_CODE)
+    previous = root / config_hash(base, 64)
+    require(previous.resolve() == previous, "Unsafe CMMD base folder")
+    if previous.exists():
+        require(load_json(previous / "protocol.json") == base, "Stale CMMD base protocol")
+    protocol["fallback"] = FULL_PEAK
+    folder = root / config_hash(protocol, 64)
     require(folder.resolve() == folder, "Unsafe CMMD evidence path")
     folder.mkdir(parents=True, exist_ok=True)
     with FileLock(folder / ".lock", timeout=0), requests.Session() as session:
@@ -263,7 +345,10 @@ def run_cmmd_replay(review, pin, limit=8):
         seen = set()
         counts = Counter()
         for i, (series, rows) in enumerate(chosen, 1):
-            record, reused = _study(review, session, folder, series, rows)
+            record, reused = _study(review, session, folder, series, rows, previous)
+            counts["frame_peak_images"] += sum(
+                len(r["hits"]) == 1 and r["hits"][0]["transform"] == FULL_PEAK for r in record["results"]
+            )
             for m in record["originals"]:
                 require(m["sop_uid"] not in seen, "SOP reused across studies. Stop.")
                 seen.add(m["sop_uid"])
