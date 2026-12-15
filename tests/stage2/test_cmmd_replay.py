@@ -22,7 +22,7 @@ def images():
     return [rng.integers(0, 200, (256, 224), dtype=np.uint8) for _ in range(2)]
 
 
-def archive(**changes):
+def archive(*, wide=False, **changes):
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
         for i, pixel in enumerate(images()):
@@ -46,6 +46,11 @@ def archive(**changes):
             ds.BitsAllocated = ds.BitsStored = 8
             ds.HighBit = 7
             ds.PhotometricInterpretation = "MONOCHROME2"
+            if wide:
+                ds.BitsAllocated = ds.BitsStored = 16
+                ds.HighBit = 15
+                pixel = pixel.astype(np.uint16) * 251 + 37
+                pixel[0, 0] = 65535
             ds.PixelData = pixel.tobytes()
             if i:
                 for k, v in changes.items():
@@ -199,12 +204,27 @@ def test_sealed_review_to_private_replay_no_auto_mapping(tmp_path, monkeypatch):
     monkeypatch.setattr(m.requests.Session, "get", get)
     assert m.run_cmmd_replay(review, pin)["candidate_images"] == 2
     assert m.run_cmmd_replay(review, pin, limit=None)["cached_studies"] == 1
+    # Move this synthetic 8-bit result to the previous implementation's
+    # protocol. The new run must still check the sealed votes and PNG bytes.
+    root = tmp_path / "cmmd_replay"
+    (current,) = root.glob("*/protocol.json")
+    prior = dict(m.load_json(current), code=m.BOUNDED_CODE)
+    dest = root / m.config_hash(prior, 64)
+    m.save_json(prior, dest / "protocol.json")
+    (study,) = (p for p in current.parent.glob("*.json") if p != current)
+    record = dict(m.load_json(study)["record"], run=dest.name)
+    m.save_json(dict(record=record, checksum=m.config_hash(record, 64)), dest / study.name)
+    study.unlink()
+    assert m.run_cmmd_replay(review, pin, limit=None, require_cached=1)["cached_studies"] == 1
+    (dest / study.name).unlink()
+    with pytest.raises(ValueError, match="before series download"):
+        m.run_cmmd_replay(review, pin, limit=None, require_cached=1)
     assert calls.count(m.API + "getImage") == 1
     assert not any(p.suffix in {".csv", ".dcm", ".png", ".zip"} for p in tmp_path.rglob("*"))
     review.votes = {}
     with pytest.raises(ValueError, match="stale"):
         m.run_cmmd_replay(review, pin)
-    assert len(calls) == 3
+    assert len(calls) == 5
 
 
 def retry_fixture():
@@ -340,3 +360,70 @@ def test_reuse_prior_peak_sidecar_and_no_download(tmp_path):
     result, reused = m._supplement(path, record, pngs, lambda: pytest.fail("repeat fetch"))
     assert reused and m._unique(result["results"]) and old.read_bytes() == before
     assert len(list(tmp_path.glob("*.json"))) == 1
+
+
+def test_uint16_replay_preserves_samples_and_requires_all_output_pixels():
+    originals = m._originals(archive(wide=True), SERIES)
+    assert all(meta["source_bits"] == 16 and raw.dtype == np.uint16 for raw, meta in originals)
+    pngs = []
+    for i, (raw, _) in enumerate(originals):
+        crop = raw[5:-5, 5:-5]
+        peak = raw.max() if i else crop.max()
+        pngs.append(
+            cv2.resize((crop.astype(np.float64) / peak * 255).astype(np.uint8), raw.shape[::-1], interpolation=cv2.INTER_AREA)
+        )
+    first = m._match(rows(), pngs, originals[::-1])
+    assert first[0]["hits"][0]["peak"] > 255 and not first[1]["hits"]
+    record = dict(results=first, originals=[meta for _, meta in originals])
+    matches = m._merge_retry(record, m._retry(record, pngs, originals))
+    assert m._unique(matches["results"])
+    assert matches["results"][1]["hits"][0]["peak"] == 65535
+    pngs[1][15, 14] ^= 1
+    assert not m._match(rows(), pngs, originals, extended=True)[1]["hits"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"BitsStored": 12},
+        {"HighBit": 7},
+        {"PixelRepresentation": 1},
+        {"NumberOfFrames": 2},
+        {"PhotometricInterpretation": "MONOCHROME1"},
+        {"SamplesPerPixel": 3},
+        {"ViewPosition": "CC"},
+    ],
+)
+def test_uint16_rejects_unsupported_pixels_or_conflicting_projection(change):
+    with pytest.raises(ValueError, match="Unsupported"):
+        m._originals(archive(wide=True, **change), SERIES)
+
+
+def test_bounded_cache_including_misses_and_supplements_resumes_without_fetch(tmp_path):
+    originals, pngs, base = retry_fixture()
+    prior, now = tmp_path / "bounded", tmp_path / "new"
+    current = rows()
+    context = dict(
+        series_uid=SERIES["SeriesInstanceUID"],
+        study_uid=SERIES["StudyInstanceUID"],
+        patient_id=SERIES["PatientID"],
+        images=[[r["image"], r["sha256"]] for r in current],
+    )
+    base.update(context=context, run=prior.name)
+    path = prior / (m.config_hash(context, 64) + ".json")
+    review = SimpleNamespace(_pixels=lambda r: pngs[int(r["image"])].astype(np.float32) / 255)
+
+    def resume(completed):
+        return m._study(review, None, now, SERIES, current, previous=(prior,), completed=completed, cache_only=True)
+
+    with pytest.raises(ValueError, match="before series download"):
+        resume(prior)
+    m.save_json(dict(record=base, checksum=m.config_hash(base, 64)), path)
+    assert resume(prior) == (base, True)
+    with pytest.raises(ValueError, match="before series download"):
+        resume(None)
+    hits = m._retry(base, pngs, originals)
+    data = dict(parent=m.config_hash(base, 64), code=m.BOUNDED_CODE, method=m.BOUNDED, hits=hits)
+    supplement = path.with_suffix(f".{m.BOUNDED_CODE}.frame-peak.json")
+    m.save_json(dict(retry=data, checksum=m.config_hash(data, 64)), supplement)
+    assert resume(None) == (m._merge_retry(base, hits), True)

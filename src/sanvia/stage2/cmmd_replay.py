@@ -29,6 +29,9 @@ FULL_PEAK = "cmmd-frame-peak-integer-crop-u8-area-v1"
 # Read the immutable first two passes produced by 5d327a7.
 PEAK_CODE = "7b32b08ddf14664614bd0103a2f37d1874e378d4d6e094a320f59301227702ae"
 BOUNDED = "cmmd-bounded-divisor-area-v1"
+# 51b2d45 already ran the bounded retry on fresh studies and saved separate
+# supplements for earlier studies. Neither needs another 8-bit search.
+BOUNDED_CODE = "c87195347148ea25fecb86b39a61b9fd358f8240ea907d88ca6233473c96f959"
 VIEWS = {"399162004": "CC", "399368009": "MLO"}
 
 
@@ -61,10 +64,16 @@ def _exact_scale(crop, png, maximum, extended):
     # A positive area average cannot exceed the largest scaled input.
     # Allow one gray level of rounding in this proposal filter only.
     high = min(maximum, low * 255 // max(1, int(png.max()) - 1)) if extended else low
-    values = np.arange(256, dtype=np.float64)
-    for divisor in range(low, high + 1):
+    # Index the original uint16 samples without truncating the low byte. For
+    # this wider domain test just crop and frame peaks, never 65k full resizes.
+    wide = crop.dtype == np.uint16
+    values = np.arange(low + 1 if wide else 256, dtype=np.float64)
+    divisors = range(low, high + 1)
+    if wide:
+        divisors = [low, maximum] if extended and low < maximum <= high else [low]
+    for divisor in divisors:
         lut = np.minimum(values / divisor * 255, 255).astype(np.uint8)
-        scaled = cv2.LUT(crop, lut)
+        scaled = lut[crop] if wide else cv2.LUT(crop, lut)
         result = cv2.resize(scaled, png.shape[::-1], interpolation=cv2.INTER_AREA)
         if np.array_equal(result, png):
             if divisor == low:
@@ -84,17 +93,22 @@ def _replay(raw, png, sizes, *, extended=False):
         return None
     # Propose offsets inexpensively. A missed box leaves the study unresolved.
     maximum = int(raw.max()) if extended else None
-    small = cv2.resize(raw, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+    # OpenCV template matching requires equal uint8 or float32 input types.
+    # Use float32 for localization only. Exact replay still uses the raw crop.
+    search = raw.astype(np.float32) if raw.dtype == np.uint16 else raw
+    small = cv2.resize(search, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
     for w, h, probe in sizes:
         # A fixed five-pixel border has a known offset even for high-frequency
         # synthetic inputs where quarter-scale template scores are unreliable.
         if (w, h) == (raw.shape[1] - 10, raw.shape[0] - 10):
             x = y = 5
         else:
-            if cv2.minMaxLoc(cv2.matchTemplate(small, probe, cv2.TM_CCOEFF_NORMED))[1] < 0.85:
+            if cv2.minMaxLoc(cv2.matchTemplate(small, probe.astype(search.dtype, copy=False), cv2.TM_CCOEFF_NORMED))[1] < 0.85:
                 continue
             template = cv2.resize(png, (w, h), interpolation=cv2.INTER_AREA)
-            _, peak, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(raw, template, cv2.TM_CCOEFF_NORMED))
+            _, peak, _, (x, y) = cv2.minMaxLoc(
+                cv2.matchTemplate(search, template.astype(search.dtype, copy=False), cv2.TM_CCOEFF_NORMED)
+            )
             if peak < 0.9:
                 continue
         crop = raw[y : y + h, x : x + w]
@@ -132,18 +146,29 @@ def _originals(content, series):
             code = d.ViewCodeSequence[0]
             view = VIEWS.get(code.get("CodeValue"))
             require(
-                code.get("CodingSchemeDesignator") == "SCT"
-                and view
-                and d.get("ViewPosition", "") in ("", view)
+                code.get("CodingSchemeDesignator") == "SCT" and view and d.get("ViewPosition", "") in ("", view),
+                "Unsupported or conflicting CMMD projection",
+            )
+            bits = d.get("BitsAllocated")
+            require(
+                bits in (8, 16)
+                and d.get("BitsStored") == bits
+                and d.get("HighBit") == bits - 1
+                and d.get("PixelRepresentation") == 0
+                and d.get("SamplesPerPixel") == 1
                 and d.get("PhotometricInterpretation") == "MONOCHROME2"
-                and d.get("BitsAllocated") == 8
-                and d.get("BitsStored") == 8
                 and int(d.get("NumberOfFrames", 1)) == 1,
-                "Unsupported projection or pixel format",
+                "Unsupported CMMD pixel format. Expected unsigned single-frame MONOCHROME2, 8/8 or 16/16 bits",
             )
             raw = d.pixel_array
-            require(raw.ndim == 2 and raw.dtype == np.uint8 and raw.max() > raw.min(), "Unexpected DICOM pixels")
-            images.append((raw, dict(sop_uid=sop, laterality=side, view=view, dicom_sha256=hashlib.sha256(data).hexdigest())))
+            require(
+                raw.ndim == 2 and raw.dtype == (np.uint16 if bits == 16 else np.uint8) and raw.max() > raw.min(),
+                "Unexpected DICOM pixels",
+            )
+            meta = dict(sop_uid=sop, laterality=side, view=view, dicom_sha256=hashlib.sha256(data).hexdigest())
+            if bits == 16:
+                meta["source_bits"] = 16
+            images.append((raw, meta))
     tags = {(m["laterality"], m["view"]) for _, m in images}
     require(
         len(tags) == len(images) and all({(s, "CC"), (s, "MLO")} <= tags for s, _ in tags), "Incomplete or repeated breast views"
@@ -244,13 +269,18 @@ def _merge_retry(record, hits):
     for group in hits:
         for hit in group:
             source = originals.get(hit["sop_uid"])
+            limit = 65535 if source and source.get("source_bits") == 16 else 255
             require(
                 source
                 and all(hit.get(k) == v for k, v in source.items())
                 and (
-                    (hit["transform"] == FULL_PEAK and 0 < hit["crop_peak"] < hit["peak"] <= 255)
-                    or (hit["transform"] == BOUNDED and 0 < hit["crop_peak"] < hit["peak"] < hit["frame_peak"] <= 255)
-                    or (hit["transform"] == METHOD and 0 < hit["peak"] <= 255)
+                    (hit["transform"] == FULL_PEAK and 0 < hit["crop_peak"] < hit["peak"] <= limit)
+                    or (
+                        limit == 255
+                        and hit["transform"] == BOUNDED
+                        and 0 < hit["crop_peak"] < hit["peak"] < hit["frame_peak"] <= 255
+                    )
+                    or (hit["transform"] == METHOD and 0 < hit["peak"] <= limit)
                 ),
                 "Invalid CMMD retry evidence",
             )
@@ -261,7 +291,7 @@ def _merge_retry(record, hits):
 def _supplement(path, record, pngs, fetch):
     """Bind the extra pass to this immutable base record and this implementation."""
     code = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    for implementation, method in [(PEAK_CODE, FULL_PEAK), (code, BOUNDED)]:
+    for implementation, method in [(PEAK_CODE, FULL_PEAK), (BOUNDED_CODE, BOUNDED), (code, BOUNDED)]:
         sidecar = path.with_suffix(f".{implementation}.frame-peak.json")
         parent = config_hash(record, 64)
         if sidecar.exists():
@@ -275,7 +305,7 @@ def _supplement(path, record, pngs, fetch):
                 "Stale or damaged CMMD retry evidence",
             )
             record = _merge_retry(record, data["hits"])
-            if implementation == code or all(r["hits"] for r in record["results"]):
+            if method == BOUNDED or all(r["hits"] for r in record["results"]):
                 return record, True
     hits = _retry(record, pngs, fetch())
     updated = _merge_retry(record, hits)
@@ -284,7 +314,11 @@ def _supplement(path, record, pngs, fetch):
     return updated, False
 
 
-def _study(review, session, folder, series, rows, previous=None):
+def _study(review, session, folder, series, rows, previous=None, *, completed=None, cache_only=False):
+    def fetch():
+        require(not cache_only, "Required CMMD cache missing or incompatible. Stopped before series download.")
+        return _fetch(session, series)
+
     context = dict(
         series_uid=series["SeriesInstanceUID"],
         study_uid=series["StudyInstanceUID"],
@@ -316,10 +350,10 @@ def _study(review, session, folder, series, rows, previous=None):
             and [r["pixels_sha256"] for r in record["results"]] == [hashlib.sha256(p).hexdigest() for p in pngs],
             "Stale or damaged CMMD evidence",
         )
-        if legacy and any(not r["hits"] for r in record["results"]):
-            return _supplement(path, record, pngs, lambda: _fetch(session, series))
+        if legacy and path.parent != completed and any(not r["hits"] for r in record["results"]):
+            return _supplement(path, record, pngs, fetch)
         return record, True
-    originals = _fetch(session, series)
+    originals = fetch()
     record = dict(
         context=context, run=folder.name, originals=[meta for _, meta in originals], results=_match(rows, pngs, originals)
     )
@@ -329,9 +363,10 @@ def _study(review, session, folder, series, rows, previous=None):
     return record, False
 
 
-def run_cmmd_replay(review, pin, limit=8):
+def run_cmmd_replay(review, pin, limit=8, *, require_cached=0):
     """Run on an existing verified SourceReview. A full pass requires explicit limit=None."""
     require(limit is None or (type(limit) is int and limit > 0), "Use a positive study count or None")
+    require(type(require_cached) is int and require_cached >= 0, "Invalid CMMD cached prefix")
     cfg = review.cfg
     require(cfg["mode"] == "audit" and not cfg.get("synthetic") and not cfg.get("accepted_audit"), "Unaccepted AUDIT only")
     votes = load_votes(dict(cfg, source_review_id=pin))
@@ -357,7 +392,9 @@ def run_cmmd_replay(review, pin, limit=8):
     )
     root = review.folder / "cmmd_replay"
     previous = []
-    for earlier in (dict(protocol, code=PEAK_CODE, fallback=FULL_PEAK), dict(protocol, code=BASE_CODE)):
+    bounded = dict(protocol, code=BOUNDED_CODE, fallback=BOUNDED)
+    completed = root / config_hash(bounded, 64)
+    for earlier in (bounded, dict(protocol, code=PEAK_CODE, fallback=FULL_PEAK), dict(protocol, code=BASE_CODE)):
         prior = root / config_hash(earlier, 64)
         require(prior.resolve() == prior, "Unsafe CMMD base folder")
         if prior.exists():
@@ -376,10 +413,14 @@ def run_cmmd_replay(review, pin, limit=8):
         save_json(protocol, folder / "protocol.json")
         chosen = tasks[:limit]
         print("CMMD replay | selected", len(chosen), "of", len(tasks), "| prior holds", 1775 - len(tasks), flush=True)
+        require(require_cached <= len(chosen), "Required CMMD cache exceeds selected studies")
         seen = set()
         counts = Counter()
         for i, (series, rows) in enumerate(chosen, 1):
-            record, reused = _study(review, session, folder, series, rows, tuple(previous))
+            record, reused = _study(
+                review, session, folder, series, rows, tuple(previous), completed=completed, cache_only=i <= require_cached
+            )
+            counts["uint16_originals"] += sum(meta.get("source_bits") == 16 for meta in record["originals"])
             counts["frame_peak_images"] += sum(
                 len(r["hits"]) == 1 and r["hits"][0]["transform"] == FULL_PEAK for r in record["results"]
             )

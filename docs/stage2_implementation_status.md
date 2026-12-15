@@ -2,6 +2,12 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## CMMD unsigned 16-bit originals and protected resume
+
+Section 6E supports unsigned 16/16 MONOCHROME2 alongside 8/8. The matcher retains native samples for exact replay, records the 16-bit source depth and still requires complete equality with the audited 8-bit PNG. The wider input uses crop or frame peaks only. Other encodings or inconsistent tags halt processing. Whole-study holds, sealed decisions and independent mapping review remain in force. The protected prefix option stops before any new series download within the specified number of completed studies. Compatible records and bounded retry supplements from `51b2d45` are read in place.
+
+All 185 general and 31 focused tests passed. Coverage includes 16-bit crop and frame scaling, a single altered pixel, invalid fields, prior bounded evidence and missing protected records. Synthetic notebook and CLI smoke, worker-count replay and the blocked correspondence case passed. The initial notebook output-count check included a previous synthetic run and passed after isolating the two runs. The observed 16-bit case was used for development. Cohort-wide verification, mapping review and source acceptance remain pending. No real training occurred.
+
 ## CMMD bounded scale and crop search in section 6E
 
 The zero-hit retry now proposes narrower crops and tests integer intensity divisors between the crop and frame maxima. Each hit still requires exact reconstruction of the complete PNG. The study must pass the one-to-one SOP checks. A compatible earlier study keeps its original evidence, with any extra search attached to the previous result by checksum. The notebook reports missing and ambiguous images separately. The protocol documents how to check the series and instance numbers in a candidate filename. They cannot authorize a correspondence or establish laterality.
