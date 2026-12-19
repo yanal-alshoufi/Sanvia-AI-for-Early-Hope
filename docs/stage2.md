@@ -161,6 +161,10 @@ A stem such as `1-4` can suggest SeriesNumber (0020,0011) and InstanceNumber (00
 
 Check that the selected total equals the eligible queue size in the progress log before citing a full-cohort result. A smaller requested prefix only verifies that range. The result is evidence for clinical review. No correspondence CSV, source acceptance or training is produced.
 
+**Clinical review in section 6G.** After verifying the entire eligible queue with 6F, keep the same kernel, target and sealed review. Enable `REVIEW_CMMD_CLINICAL`. The helper checks the clinical, NBIA and TOMPEI workbook hashes against the saved audit, reconstructs eligibility with the previous patient holds, and reads the compatible 6F JSON records and linked supplements. It checks study membership, PNG hashes recorded in the inventory, unique SOPs, original DICOM tags and complete CC/MLO pairs. It relies on 6F for pixel verification. It does not fetch or read projections.
+
+Read the cross-tabulation by original clinical class and TOMPEI imaging class. A missing pathology row stays missing. Normal can include a benign lesion without a visible imaging location. Invisible can retain malignant pathology. The whole-study review column covers side coverage differences, explicit reversal notes, incompatible class combinations and imaging findings without corresponding pathology. The impact table counts breast keys by clinical class, including any unmatched keys. TOMPEI Exclusion is counted separately by breast and study. Check the private in-memory `cmmd_clinical["issues"]` locally, including the `review` and `tompei` columns. Keep unresolved studies on hold and preserve all earlier exclusions. Never swap sides, infer a negative diagnosis or treat aggregate agreement as clearance. This descriptive report cannot authorize a mapping or a training run.
+
 **Required CMMD evidence for training.** Supply an independently reviewed private CSV using `CMMD_CORRESPONDENCE` in section 3 or `sources.CMMD.correspondence` in YAML. Relative paths resolve under the clinical metadata root. Its header is
 
 ```csv

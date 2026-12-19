@@ -2,6 +2,14 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## CMMD clinical consistency review in section 6G
+
+The optional helper reads the sealed review, original inventory, hashed clinical workbooks and cached 6F records. It retains prior patient holds, checks linked supplements and unique SOPs, and cross-tabulates the original clinical classes against TOMPEI by breast. A side discrepancy or incompatible label flags the study. TOMPEI breast exclusions remain separately visible. Private issues stay in kernel memory. This step cannot create correspondence, accept an audit or train.
+
+The helper is specific to the pinned 6F replay and workbook layout. It relies on the preceding full verification for image bytes. A partial cache check cannot establish full clinical agreement. Real-data adjudication, independent correspondence review and a new source audit remain pending.
+
+The 238 existing regression tests and 12 new clinical checks passed in separate runs. The synthetic notebook executed all 26 code cells with private features off. CLI smoke, source worker replay and the blocked audit without correspondence passed. Ruff checks and formatting passed. The replay implementation and historical Stage 1 files are unchanged.
+
 ## Isolated CMMD cache verification in section 6F
 
 A Colab kernel with newer OpenCV selects a different replay directory because library versions are part of the evidence protocol. Section 6F reopens the existing target and sealed source review in a child process with temporary pinned wheels. It checks the actual imported library versions and source digest before invoking the original replay verifier. The requested study limit equals the protected prefix. This prevents any series download, including an unprotected tail. The working kernel, historical implementation and cache keys remain unchanged. The operator must compare the selected count to the eligible count to establish coverage.
