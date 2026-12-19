@@ -2,6 +2,12 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Isolated CMMD cache verification in section 6F
+
+A Colab kernel with newer OpenCV selects a different replay directory because library versions are part of the evidence protocol. Section 6F reopens the existing target and sealed source review in a child process with temporary pinned wheels. It checks the actual imported library versions and source digest before invoking the original replay verifier. The requested study limit equals the protected prefix. This prevents any series download, including an unprotected tail. The working kernel, historical implementation and cache keys remain unchanged. The operator must compare the selected count to the eligible count to establish coverage.
+
+A local isolation test reproduced the version change from OpenCV 5.1.0 to 4.14.0 with NumPy 2.4.6 and pydicom 3.0.2 in the child. The parent retained OpenCV 5.1.0. An intentionally missing synthetic audit stopped the child. Synthetic tests cover the runtime and source guards, explicit counts, missing evidence, audit settings and opt-in execution. All 224 prior tests and 14 new tests passed, along with the 25-cell notebook, CLI smoke, synthetic source replay across worker counts and blocked CMMD audit. Full verification on the private Colab mount and independent clinical review remain pending. No real training or source approval occurred.
+
 ## CMMD targeted retry for missed crop sizes
 
 Section 6E can revisit selected one-based positions in the original eligible queue. It checks the sealed review, the source inventory and cached evidence, then retries only PNGs without a hit against all originals in their study. Additional candidate dimensions cover simple resize ratios whose spectral peaks can be weak. Exact full-frame output equality, unique SOP use and whole-study holds remain mandatory. New evidence is stored separately and compatible results from `4c73fe6` remain reusable. Targeted counts cover just the selected studies. A full cache check revalidates cross-study uniqueness.
