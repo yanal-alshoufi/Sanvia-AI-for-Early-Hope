@@ -2,6 +2,12 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Private CMMD correspondence draft in section 6H
+
+The optional draft preserves the prior exclusions and withholds complete studies when either side is flagged for clinical review or TOMPEI Exclusion. It reconciles the CSV with the saved PNG inventory and original DICOM SOP tags, checks the exact held studies and labeled breast membership when an in-session plan is supplied, and stores a content-addressed private review bundle. No correspondence configuration, audit approval or training state is set. The replay implementation remains unchanged.
+
+Synthetic tests cover altered fields, switched side or SOP, duplicate or missing files, exclusion membership, unlabeled breasts, repeat runs and refusal to replace changed output. The existing 250-test suite passed with seven warnings. The focused CMMD run passed all 79 tests, including 14 new draft tests. The 27-cell synthetic notebook, CLI smoke test, worker-count replay, blocked audit and Ruff checks passed. A separate full-size synthetic queue reproduced the same draft twice. Verification of the full private draft and independent human review remain outstanding.
+
 ## CMMD clinical consistency review in section 6G
 
 The optional helper reads the sealed review, original inventory, hashed clinical workbooks and cached 6F records. It retains prior patient holds, checks linked supplements and unique SOPs, and cross-tabulates the original clinical classes against TOMPEI by breast. A side discrepancy or incompatible label flags the study. TOMPEI breast exclusions remain separately visible. Private issues stay in kernel memory. This step cannot create correspondence, accept an audit or train.

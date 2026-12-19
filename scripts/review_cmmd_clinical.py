@@ -1,8 +1,13 @@
-"""Read-only clinical review after the complete section 6F replay. No image access."""
+"""Clinical review and optional private correspondence draft. No image access."""
 
+import csv
 import hashlib
+import io
+import json
+import re
 from collections import Counter, defaultdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 
@@ -123,7 +128,7 @@ def _no_download():
     raise ValueError("Missing CMMD supplement. No DICOM download allowed")
 
 
-def _views(paths, context, seen):
+def _views(paths, context, seen, records=None):
     path = paths.get(config_hash(context, 64))
     require(path is not None, "Missing eligible CMMD record")
     saved = load_json(path)
@@ -157,6 +162,8 @@ def _views(paths, context, seen):
         sides and sides <= {"L", "R"} and tags == Counter((s, v) for s in sides for v in ("CC", "MLO")),
         "Invalid or incomplete DICOM views",
     )
+    if records is not None:
+        records[context["patient_id"]] = record
     return sides
 
 
@@ -211,7 +218,7 @@ def _summary(sides, clinical, imaging, notes):
     )
 
 
-def review_clinical(review, pin, verified):
+def _collect(review, pin, verified, records=None):
     studies, clinical, imaging, notes = _tables(review, pin)
     queue = _eligible(review, studies)
     required = dict(
@@ -237,7 +244,184 @@ def review_clinical(review, pin, verified):
             patient_id=p,
             images=[[r["image"], r["sha256"]] for r in rows],
         )
-        sides[p] = _views(paths, context, seen)
+        sides[p] = _views(paths, context, seen, records)
         if i % 200 == 0 or i == len(queue):
             print(f"CMMD evidence {i}/{len(queue)}", flush=True)
-    return _summary(sides, clinical, imaging, notes)
+    return _summary(sides, clinical, imaging, notes), studies, clinical, queue
+
+
+def review_clinical(review, pin, verified):
+    return _collect(review, pin, verified)[0]
+
+
+# Deliberately omit the production "evidence" column. Review cannot authorize a mapping.
+FIELDS = ("patient_id", "file", "sha256", "laterality", "view", "candidate_reference", "study_uid", "series_uid", "sop_uid")
+POLICY = "cmmd-whole-study-clinical-holds-v1"
+
+
+def _holds(report):
+    issues = report["issues"]
+    reasons = defaultdict(set)
+    for row in issues.itertuples():
+        if row.review:
+            reasons[row.patient].update(row.review.split(" / "))
+        if row.tompei == "Exclusion":
+            reasons[row.patient].add("TOMPEI Exclusion")
+    return {p: sorted(v) for p, v in reasons.items()}
+
+
+def _candidate_csv(records, keep):
+    out = io.StringIO(newline="")
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(FIELDS)
+    for p in sorted(keep):
+        record = records[p]
+        ctx = record["context"]
+        reference = f"{record['run']}/{config_hash(ctx, 64)}.json"
+        for row in record["results"]:
+            (hit,) = row["hits"]
+            writer.writerow(
+                [
+                    p,
+                    Path(row["image"]).name,
+                    row["sha256"],
+                    hit["laterality"],
+                    hit["view"],
+                    reference,
+                    ctx["study_uid"],
+                    ctx["series_uid"],
+                    hit["sop_uid"],
+                ]
+            )
+    return out.getvalue().encode("utf-8")
+
+
+def _check_csv(data, records, queue, keep, studies, clinical):
+    """Reconcile the serialized rows by SOP, independently of CSV order and file numbering."""
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8"), newline=""))
+    require(reader.fieldnames == list(FIELDS), "Unexpected CMMD draft schema")
+    expected = {r["image"]: (p, r["sha256"]) for p in keep for r in queue[p]}
+    by_sop = {}
+    for p in keep:
+        rec = records[p]
+        originals = {o["sop_uid"]: o for o in rec["originals"]}
+        reference = rec["run"] + "/" + config_hash(rec["context"], 64) + ".json"
+        for result in rec["results"]:
+            (hit,) = result["hits"]
+            uid = hit["sop_uid"]
+            require(uid and uid not in by_sop and uid in originals, "Invalid draft SOP")
+            by_sop[uid] = (p, result["image"], originals[uid], reference)
+    require(len(by_sop) == len(expected) == sum(len(queue[p]) for p in keep), "Ambiguous retained inventory")
+    views = defaultdict(Counter)
+    for row in reader:
+        p = row["patient_id"]
+        name = row["file"]
+        key = f"{p}/{name}"
+        require(
+            None not in row
+            and p in keep
+            and re.fullmatch(r"[A-Za-z0-9_-]+", p)
+            and name
+            and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.png", name)
+            and expected.pop(key, None) == (p, row["sha256"]),
+            "Unexpected, missing or repeated draft image",
+        )
+        match = by_sop.pop(row["sop_uid"], None)
+        require(match and match[:2] == (p, key), "Wrong SOP for draft image")
+        original, ref = match[2:]
+        require(
+            row["study_uid"] == studies[p]["Study Instance UID"]
+            and row["series_uid"] == studies[p]["Series Instance UID"]
+            and row["laterality"] == original["laterality"]
+            and row["view"] == original["view"]
+            and row["candidate_reference"] == ref,
+            "Draft tag or evidence disagreement",
+        )
+        views[p, row["laterality"]][row["view"]] += 1
+    require(not expected and not by_sop and all(v == {"CC": 1, "MLO": 1} for v in views.values()), "Incomplete draft membership")
+    labeled = {k for k in clinical if k[0] in keep}
+    require(labeled <= views.keys(), "Retained clinical side lacks a complete pair")
+    classes = Counter(clinical[k]["classification"] for k in labeled)
+    require(set(classes) <= {"Benign", "Malignant"}, "Unknown pathology class")
+    return dict(
+        studies=len(keep),
+        images=2 * len(views),
+        breasts=len(views),
+        unlabeled=len(views) - len(labeled),
+        pathology_eligible=len(labeled),
+        benign=classes["Benign"],
+        malignant=classes["Malignant"],
+    ), labeled
+
+
+def _save_draft(root, manifest, data):
+    """Publish one immutable directory on the private output filesystem. Verify on every reuse."""
+    require(root.resolve() == root, "Unsafe private CMMD draft folder")
+    root.mkdir(parents=True, exist_ok=True)
+    draft_id = config_hash(manifest, 64)
+    dest = root / draft_id
+    require(dest.resolve() == dest, "Unsafe CMMD draft destination")
+    if not dest.exists():
+        with TemporaryDirectory(dir=root, prefix=".pending-") as tmp:
+            pending = Path(tmp) / "draft"
+            pending.mkdir()
+            (pending / "correspondence.draft.csv").write_bytes(data)
+            (pending / "review.json").write_text(json.dumps(manifest, sort_keys=True, indent=2), encoding="utf-8")
+            pending.rename(dest)
+    csv_path = dest / "correspondence.draft.csv"
+    info = dest / "review.json"
+    require(
+        csv_path.resolve() == csv_path
+        and info.resolve() == info
+        and load_json(info) == manifest
+        and csv_path.read_bytes() == data,
+        "Existing private draft changed. Preserve it and investigate",
+    )
+    return draft_id
+
+
+def draft_correspondence(review, pin, verified, reviewed, *, plan=None):
+    """Create review evidence only, never an input to the training or audit configuration."""
+    require(
+        not review.cfg["sources"]["CMMD"].get("correspondence") and not review.cfg["sources"]["CMMD"].get("aliases"),
+        "Use the original unmapped review",
+    )
+    require(
+        review.folder == Path(review.cfg["output"]).resolve() / "source_reviews" / config_hash(review.context, 64),
+        "Wrong source review directory",
+    )
+    records = {}
+    report, studies, clinical, queue = _collect(review, pin, verified, records)
+    require(
+        reviewed
+        and report["counts"] == reviewed["counts"]
+        and all(report[k].equals(reviewed[k]) for k in ("cross_table", "impact", "issues")),
+        "Clinical review changed. Recheck section 6G",
+    )
+    holds = _holds(report)
+    keep = queue.keys() - holds.keys()
+    require(keep and records.keys() == queue.keys() and holds.keys() <= queue.keys(), "Review membership changed")
+    data = _candidate_csv(records, keep)
+    counts, labeled = _check_csv(data, records, queue, keep, studies, clinical)
+    if plan is not None:
+        require(
+            plan["review"] == pin and plan["held"] == holds.keys() and plan["eligible_pathology"] == labeled,
+            "Draft does not match the reviewed exclusion plan",
+        )
+    counts.update(prior_holds=len(studies) - len(queue), clinical_holds=len(holds), held_images=sum(len(queue[p]) for p in holds))
+    manifest = dict(
+        policy=POLICY,
+        status="draft_pending_independent_review",
+        source_review_id=pin,
+        target_id=review.context["target_id"],
+        source_manifest=review.context["manifests"]["CMMD"],
+        replay_code=CODE,
+        counts=counts,
+        prior_holds=sorted(studies.keys() - queue.keys()),
+        clinical_holds=holds,
+        merged_record_hashes={p: config_hash(record, 64) for p, record in records.items()},
+        pathology_keys_hash=config_hash(sorted(labeled), 64),
+        csv_sha256=hashlib.sha256(data).hexdigest(),
+    )
+    draft_id = _save_draft(review.folder / "cmmd_drafts", manifest, data)
+    return dict(draft_id=draft_id, counts=counts, csv_sha256=manifest["csv_sha256"], status=manifest["status"])
