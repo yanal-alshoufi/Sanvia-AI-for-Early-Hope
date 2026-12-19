@@ -2,6 +2,12 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Independent read-only CMMD draft reconciliation in section 6I
+
+A separate parser checks pinned draft contents, the saved workbook and source inventory fingerprints, previous and clinical holds, linked replay evidence and every proposed row. It rebuilds retry records without calling the writer or replay merge function. All image reads, mapping publication and review decisions remain outside this step. The scientific scope is verification of the recorded correspondence against the saved evidence. Human review and a new source audit are separate requirements.
+
+The full suite passed 281 tests with seven warnings. The new tests cover altered pins, retry parents, clinical holds, study membership and CSV fields. The 28-cell synthetic notebook, CLI smoke test, source-worker replay, blocked audit and Ruff checks passed. No private study records or snapshot identifiers are shipped with the check.
+
 ## Private CMMD correspondence draft in section 6H
 
 The optional draft preserves the prior exclusions and withholds complete studies when either side is flagged for clinical review or TOMPEI Exclusion. It reconciles the CSV with the saved PNG inventory and original DICOM SOP tags, checks the exact held studies and labeled breast membership when an in-session plan is supplied, and stores a content-addressed private review bundle. No correspondence configuration, audit approval or training state is set. The replay implementation remains unchanged.
