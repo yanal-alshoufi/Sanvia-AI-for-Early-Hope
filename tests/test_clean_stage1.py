@@ -145,3 +145,90 @@ def test_cpu_interruption_restores_best_and_shuffle(tmp_path, monkeypatch):
     (folder / "predictions.csv").write_text("changed")
     with pytest.raises(ValueError, match="changed"):
         read_completed(folder, "test", name, 42)
+
+
+def test_reuse_verified_cache_repairs_only_bad_or_missing_files(tmp_path, monkeypatch):
+    train, val = tmp_path / "train.png", tmp_path / "val.png"
+    train.write_bytes(b"train")
+    val.write_bytes(b"validation")
+    hashes = {str(f): sha256_file(f) for f in (train, val)}
+
+    def frame(part, path):
+        return pd.DataFrame(
+            [dict(study_id=part, final_split=part, official_split="training", cc_image_path=path, mlo_image_path=path)]
+        )
+
+    td = SimpleNamespace(train_df=frame("train", train), val_df=frame("validation", val), extras={"verified_png_hashes": hashes})
+    root = tmp_path / "cache"
+    cached = cache_images(td, root)
+    local = Path(cached.val_df.cc_image_path.iloc[0])
+    reads = []
+    read = Path.read_bytes
+
+    def tracked(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", tracked)
+    assert cache_images(td, root, reuse_verified=True).extras == cached.extras
+    assert reads == []
+    for damage in (local.unlink, lambda: local.write_bytes(b"corrupt")):
+        damage()
+        cache_images(td, root, reuse_verified=True)
+        assert reads == [val] and sha256_file(local) == hashes[str(val)]
+        reads.clear()
+    local.write_bytes(b"corrupt")
+    val.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="changed"):
+        cache_images(td, root, reuse_verified=True)
+    local.unlink()
+    local.symlink_to(val)
+    with pytest.raises(ValueError, match="Unsafe local"):
+        cache_images(td, root, reuse_verified=True)
+    td.val_df["official_split"] = "test"
+    with pytest.raises(ValueError, match="Non-development"):
+        cache_images(td, root, reuse_verified=True)
+
+
+def test_notebook_rechecks_recreated_benchmark_before_confirmation():
+    import nbformat
+
+    book = nbformat.read(ROOT / "notebooks/Sanvia_Stage1_Clean_Expanded.ipynb", as_version=4)
+    nbformat.validate(book)
+    cells = [compile(c.source, "colab", "exec") for c in book.cells if c.cell_type == "code"]
+    events = []
+
+    class Session:
+        checked = False
+        key = "same"
+
+        def pending(self):
+            return [("model", 42)]
+
+        def prepare(self, cache, reuse_verified):
+            assert cache and reuse_verified
+            events.append("prepare")
+            self.checked = True
+
+        def run(self, answer, limit):
+            assert self.checked and answer == "TRAIN CLEAN STAGE 1" and limit is None
+            events.append("run")
+
+    ns = {"bench": Session(), "input": lambda _: events.append("prompt") or "TRAIN CLEAN STAGE 1"}
+    with pytest.raises(RuntimeError, match="section 4"):
+        exec(cells[4], ns)
+    assert not events
+    exec(cells[3], ns)
+    ns["bench"] = Session()
+    exec(cells[4], ns)
+    assert events == ["prepare", "prepare", "prompt", "run"]
+    events.clear()
+    ns["input"] = lambda _: ""
+    exec(cells[4], ns)
+    assert not events
+    ns["bench"].key = "changed"
+    with pytest.raises(RuntimeError, match="section 4"):
+        exec(cells[4], ns)
+    assert not events
+    with pytest.raises(ValueError, match="section 4"):
+        CleanBenchmark.run(SimpleNamespace(checked=False), "TRAIN CLEAN STAGE 1")

@@ -12,6 +12,14 @@ This branch starts from the Stage 2 implementation at `c5aa2d8` to reuse its rev
 4. Type `TRAIN CLEAN STAGE 1` in section 5 to start or resume. Empty input stops. Set `RUN_LIMIT` to a positive number to limit this invocation or leave it at zero for the full pending queue. Schedule order is seed first. Repeat with the same software stack. A different commit, protocol, target or torch/torchvision version creates a distinct experiment. Do not combine folders. Device names are recorded per run. Compare timings only on comparable hardware.
 5. Check section 6 for remaining runs. A partial or damaged matrix never generates a new shortlist. Use the private `selection.json` only after successfully rerunning verification. No source or target transfer training starts from this notebook.
 
+### Recovering the Colab session
+
+Readiness belongs to the current benchmark object. Section 3 constructs a new object, so an old “Ready” line can outlive the check it describes. Section 5 checks for a completed section 4 in the same session and protocol before asking for confirmation. When the object has been recreated it repeats preparation with the recorded settings. If section 4 never finished, settings changed or the runtime was lost, complete setup again. Never assign the readiness flag manually.
+
+With local staging and `REUSE_LOCAL=True`, the notebook hashes each retained local PNG against the reviewed fingerprint. Missing or damaged copies are fetched individually from the original development paths and must match the approved digest. A cache hit verifies the staged bytes only. To check the current Drive originals again use section 4 with `CACHE_LOCAL=True` and `REUSE_LOCAL=False`. Disabling staging verifies Drive image bytes on use. No readiness flag persists on Drive.
+
+If you already started on [the initial notebook revision](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/bd307cc3d78e457409f27f4d735b87ba70022529/notebooks/Sanvia_Stage1_Clean_Expanded.ipynb), keep that checkout to resume the original protocol. In a fresh runtime pin the repository to the recorded commit after cloning, before importing SANVIA. The notebook URL alone does not pin the checkout.
+
 ## Frozen protocol
 
 The roster is ResNet50, DenseNet121, InceptionV3, MobileNetV3-Large, EfficientNet-B4, EfficientNetV2-S, ConvNeXt-Tiny and Swin-V2-T. The latter two use the torchvision ConvNeXt Tiny and Swin Transformer V2 Tiny ImageNet-1K V1 weights. Each architecture's initial tensor digest must agree across seeds. ConvNeXt retains its final normalization and flattening. Swin retains its pooled features. The experiment uses the existing CC/MLO concatenation, optional verified age branch, two output heads and train-fitted preprocessing, age and weights. It tests backbone replacement only.
@@ -33,6 +41,8 @@ Reserve free space for two rotating checkpoint slots while the active epoch stat
 The shortlist is an input to a future separately authorized Stage 2 protocol. Its current primary path still expects the historical pair. Do not truncate the shortlist to fit it. For each selected architecture verify source feasibility and reproduce fresh matched clean ImageNet baselines for the sequential and multi-dataset arms. Never subtract historical scores or this screening leaderboard from transfer metrics.
 
 ## Verification ledger
+
+- Colab recovery tests exercise a rebuilt benchmark, missing and changed setup, cancellation, explicit consent, local SHA-256 checks, selective repair, altered originals and test-row rejection.
 
 - `python -m pytest -q tests` covers the V2 replay with missing official images, cache checks, two added feature extractors, eligibility and inclusion boundaries, paired labels, incomplete matrices, corruption and epoch recovery.
 - `OMP_NUM_THREADS=1 python scripts/smoke_clean_stage1.py` runs the eight-by-three synthetic CPU matrix at reduced resolution for two epochs with random initialization. It needs no private data or downloaded weights.

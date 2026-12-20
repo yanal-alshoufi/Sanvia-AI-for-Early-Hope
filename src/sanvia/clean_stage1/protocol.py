@@ -104,19 +104,24 @@ def development_files(td):
     return jobs
 
 
-def cache_images(td, cache: Path):
+def cache_images(td, cache: Path, *, reuse_verified=False):
     """Copy only retained development bytes into the ephemeral Colab disk, keyed by verified digest."""
     jobs = development_files(td)
+    require(cache.resolve() == cache.absolute(), "Unsafe local cache directory")
     cache.mkdir(parents=True, exist_ok=True)
 
     def one(job):
         path, digest = job
         dest = cache / (digest + ".png")
+        require(not dest.is_symlink(), "Unsafe local cache entry")
+        if reuse_verified and dest.is_file() and sha256_file(dest) == digest:
+            return path, str(dest)
         data = Path(path).read_bytes()
         require(hashlib.sha256(data).hexdigest() == digest, "VinDr development image changed")
-        if not dest.exists() or sha256_file(dest) != digest:
+        if reuse_verified or not dest.exists() or sha256_file(dest) != digest:
             require(shutil.disk_usage(cache).free > len(data) + 2**30, "Local disk low. Disable caching and rerun setup.")
             tmp = cache / (config_hash(path, 64) + ".tmp")
+            require(not tmp.is_symlink(), "Unsafe local cache temporary file")
             tmp.write_bytes(data)
             tmp.replace(dest)
         return path, str(dest)

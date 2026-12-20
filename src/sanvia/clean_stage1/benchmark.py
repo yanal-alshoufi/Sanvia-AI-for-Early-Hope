@@ -167,18 +167,20 @@ class CleanBenchmark:
         )
         self.target.verify(self.record["target_id"])
 
-    def prepare(self, cache=True):
+    def prepare(self, cache=True, *, reuse_verified=False):
         self.checked = False
         with self.lock:
             self.verify()
             if self.pending():
                 require(torch.cuda.is_available(), "Choose a GPU runtime")
                 preflight(self.repo, self.root, self.code)
-                self.data = cache_images(self.target.snapshot.data, self.local / "png") if cache else self.target.snapshot.data
+                td = self.target.snapshot.data
+                self.data = cache_images(td, self.local / "png", reuse_verified=reuse_verified) if cache else td
             self.checked = True
 
     def run(self, confirmation, limit=None):
-        require(confirmation == "TRAIN CLEAN STAGE 1" and self.checked, "Explicit start and verified setup required")
+        require(confirmation == "TRAIN CLEAN STAGE 1", "Explicit start required")
+        require(self.checked, "Setup missing for this benchmark. Run section 4, then section 5.")
         require(limit is None or (type(limit) is int and limit > 0), "Use a positive run count")
         with self.lock:
             self.verify()
