@@ -2,6 +2,12 @@
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.
 
+## Optional solo investigator quality check in section 6J
+
+The private CMMD panel uses the records checked by section 6I. It opens hash-verified, in-scope PNGs one study at a time, displays source side, view and separate clinical and imaging annotations, and saves resumable author observations outside the sealed review and correspondence draft. The optional stratified sample is descriptive. A separate scope covers clinical holds. No observation alters eligibility, approves correspondence, counts as independent review or starts training.
+
+The existing 281-test regression suite passed with seven warnings. A separate 26-test run covered the draft reader and nine new author QC tests. The synthetic notebook executed all 30 code cells, with the optional panel off. CLI smoke, source-worker replay, blocked audit and Ruff checks passed. Synthetic widget tests exercised display, deferral, persistence and stale evidence. Live Colab rendering remains to be confirmed privately.
+
 ## Independent read-only CMMD draft reconciliation in section 6I
 
 A separate parser checks pinned draft contents, the saved workbook and source inventory fingerprints, previous and clinical holds, linked replay evidence and every proposed row. It rebuilds retry records without calling the writer or replay merge function. All image reads, mapping publication and review decisions remain outside this step. The scientific scope is verification of the recorded correspondence against the saved evidence. Human review and a new source audit are separate requirements.

@@ -304,7 +304,7 @@ def _reconcile(data, matches, keep):
     return n
 
 
-def check_cmmd_draft(review, pin, draft_id, csv_sha256):
+def _checked_records(review, pin, draft_id, csv_sha256):
     inventory, studies, clinical, imaging, notes, blocked = _inputs(review, pin)
     meta, data = _bundle(review.folder, draft_id, csv_sha256, pin, review.context)
     groups = _membership(inventory, studies, blocked, meta)
@@ -334,7 +334,7 @@ def check_cmmd_draft(review, pin, draft_id, csv_sha256):
         n == 2 * len(retained) and len(labeled) == labels["Benign"] + labels["Malignant"] and counts == meta["counts"],
         "Draft totals do not match evidence",
     )
-    return dict(
+    report = dict(
         status="technical_checks_passed_pending_human_review",
         draft_id=draft_id,
         csv_sha256=csv_sha256,
@@ -342,3 +342,9 @@ def check_cmmd_draft(review, pin, draft_id, csv_sha256):
         replayed_evidence=len(matches),
         transforms=dict(transforms),
     )
+
+    return report, inventory, matches, clinical, imaging, holds
+
+
+def check_cmmd_draft(review, pin, draft_id, csv_sha256):
+    return _checked_records(review, pin, draft_id, csv_sha256)[0]
