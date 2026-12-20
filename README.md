@@ -1,3 +1,9 @@
+# SANVIA · Clean Stage 1 comparison
+
+This branch compares eight ImageNet backbones on the reviewed VinDr split, with three seeds per model and a variable-size shortlist. [Open Colab](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage1-clean-expanded/notebooks/Sanvia_Stage1_Clean_Expanded.ipynb) or read the [protocol and verification ledger](docs/clean_stage1.md).
+
+The sections below describe the preceding workflows. Use the new notebook above for this experiment.
+
 # SANVIA Stage 2: supervised transfer benchmark
 
 The Stage 2 feature branch adds sequential and joint supervised source training, matched VinDr baselines and validation-only initialization selection. Start with the [Stage 2 protocol and commands](docs/stage2.md), [Colab notebook](notebooks/Sanvia_Stage2_Domain_Adaptation.ipynb) and [verification ledger](docs/stage2_implementation_status.md).

@@ -105,7 +105,7 @@ class Trainer:
                 clip = self.t.get("gradient_clip_norm")
                 if clip:
                     self.scaler.unscale_(self.optimizer)
-                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip)
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), clip, error_if_nonfinite=True)
                 self.scaler.step(self.optimizer)
                 self.scaler.update()
                 self.optimizer.zero_grad(set_to_none=True)
@@ -163,6 +163,11 @@ class Trainer:
         return ckpt["epoch"] + 1
 
     # ---------------------------------------------------------------------- fit
+    def _save_epoch(self, payload: dict, improved: bool) -> None:
+        if improved:
+            save_checkpoint(self.best_path, payload)
+        save_checkpoint(self.last_path, payload)
+
     def fit(self, resume: bool = False) -> dict[str, Any]:
         self.model.to(self.device)
         start = 1
@@ -206,9 +211,7 @@ class Trainer:
             if phase == 2:
                 self.early.step(score)
             payload = self._payload(epoch)
-            if improved:
-                save_checkpoint(self.best_path, payload)
-            save_checkpoint(self.last_path, payload)
+            self._save_epoch(payload, improved)
             logger.info(
                 "epoch %d/%d phase %d | train_loss %.4f val_loss %.4f | val F1 birads %.4f density %.4f | score %.4f%s",
                 epoch,

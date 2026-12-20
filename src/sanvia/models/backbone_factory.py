@@ -1,4 +1,4 @@
-"""Backbone factory: one interface for six torchvision ImageNet backbones."""
+"""Backbone factory: one interface for torchvision ImageNet backbones."""
 
 from __future__ import annotations
 
@@ -80,7 +80,12 @@ def build_backbone(spec: BackboneSpec, pretrained: bool = True) -> FeatureBackbo
         net.fc = nn.Identity()
     else:
         net = builder(weights=weights)
-        if spec.builder == "resnet50":
+        if spec.builder == "convnext_tiny":
+            # Keep the final normalization and flattening.
+            net.classifier[-1] = nn.Identity()
+        elif spec.builder == "swin_v2_t":
+            net.head = nn.Identity()
+        elif spec.builder == "resnet50":
             net.fc = nn.Identity()
         elif spec.builder in {"densenet121", "mobilenet_v3_large", "efficientnet_b4", "efficientnet_v2_s"}:
             net.classifier = nn.Identity()

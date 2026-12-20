@@ -1,0 +1,39 @@
+# SANVIA clean Stage 1 benchmark
+
+[Open the clean benchmark in Colab](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage1-clean-expanded/notebooks/Sanvia_Stage1_Clean_Expanded.ipynb)
+
+This branch starts from the Stage 2 implementation at `c5aa2d8` to reuse its reviewed VinDr reader. Keep the original six-model run, its selection, and any source pilots as historical evidence. The new experiment compares eight independent ImageNet starts. A new run cannot replace an old Stage 1 artifact, grant permission for FULL, or change the original selection.
+
+## Run in Colab
+
+1. Use a fresh GPU runtime and the same private Drive as the successful audit. Open the notebook above and choose **Runtime → Run all**. Use one writer. Do not share notebook outputs.
+2. The setup locates exactly one private `SANVIA_Stage2_Outputs/CMMD_Audit_*/SANVIA_ACCEPTED_AUDIT_*.json`. Only the reviewed target ID, split and manifest pins are used. The V2 reader verifies historical evidence, scan and final label reconciliation. The image scan ID alone is insufficient. Do not edit any reviewed file. No CMMD, INbreast or CBIS images are required for this benchmark.
+3. Check the displayed counts and version. The initial regression suite must pass. By default only retained development PNGs are staged on the temporary Colab disk after SHA-256 checks. Turn off `CACHE_LOCAL` to read from Drive directly. Both paths verify image bytes on use. No official VinDr test image is opened. The historical metadata and derived target remain separate.
+4. Type `TRAIN CLEAN STAGE 1` in section 5 to start or resume. Empty input stops. Set `RUN_LIMIT` to a positive number to limit this invocation or leave it at zero for the full pending queue. Schedule order is seed first. Repeat with the same software stack. A different commit, protocol, target or torch/torchvision version creates a distinct experiment. Do not combine folders. Device names are recorded per run. Compare timings only on comparable hardware.
+5. Check section 6 for remaining runs. A partial or damaged matrix never generates a new shortlist. Use the private `selection.json` only after successfully rerunning verification. No source or target transfer training starts from this notebook.
+
+## Frozen protocol
+
+The roster is ResNet50, DenseNet121, InceptionV3, MobileNetV3-Large, EfficientNet-B4, EfficientNetV2-S, ConvNeXt-Tiny and Swin-V2-T. The latter two use the torchvision ConvNeXt Tiny and Swin Transformer V2 Tiny ImageNet-1K V1 weights. Each architecture's initial tensor digest must agree across seeds. ConvNeXt retains its final normalization and flattening. Swin retains its pooled features. The experiment uses the existing CC/MLO concatenation, optional verified age branch, two output heads and train-fitted preprocessing, age and weights. It tests backbone replacement only.
+
+The three seeds are 42, 123 and 2026. All inputs are letterboxed at 384 square. FP32 is used throughout with a microbatch of 8 and effective batch of 16. The training loader runs in the main process so the epoch checkpoint can restore the augmentation and shuffle streams. Use the historical two-phase schedule and validation early stopping from the verified configuration. Training aborts on non-finite gradient norms or invalid epoch losses. GPU kernels can still introduce numerical variation.
+
+For each seed, retain the epoch maximizing the arithmetic mean of validation BI-RADS and density macro F1. Score each model by the arithmetic mean of these three scores. Report the sample standard deviation. Missing labels are masked per task. The guard on the mean BI-RADS macro F1 is at least 85% of the best mean BI-RADS across the complete roster. The training minus validation mean F1 at each selected epoch must be at most 0.30 for every seed. This training score uses the online augmented training batches.
+
+Select **every eligible model within 0.020 absolute score of the highest eligible mean**, inclusive, before rounding. There is no quota. If none pass, record a blocked result. Exact ties share selection status. Names order tied rows for display only. For an eligible leader scoring 0.600, an eligible model at 0.580 passes and one at 0.579 fails. The margin is a prespecified engineering tolerance. The 0.010 and 0.030 lists are sensitivity analyses only.
+
+Validation labels, masks, samples and study IDs must pair exactly across all 24 runs. Report 95% percentile intervals for the scores and leader-minus-model differences using 2,000 paired resamples of whole validation studies, with replacement, bootstrap seed 2026. Recompute macro F1 over classes supported in each resample, then average the tasks and fixed seeds. These descriptive intervals condition on the observed leader and seeds. They do not adjust for selection or establish equivalence, clinical performance or superiority. Rare labels and reusing validation for early stopping and ranking limit interpretation. No performance inference uses the official test partition.
+
+## Private storage and subsequent work
+
+A new directory under `SANVIA_Stage1_Clean_Expanded/<protocol hash>/` contains the frozen protocol, validation predictions, training curves as CSV, task metrics including confusion matrices, per-class metrics, QWK and timing. `runs.csv` also reports BI-RADS 4 and 5 recall. `ranking.csv` and `selection.json` include reasons for exclusions, uncertainty and the selected names.
+
+Reserve free space for two rotating checkpoint slots while the active epoch state is being replaced. A 1.15 GiB minimum is checked before starting each run. Quota reporting on Drive can lag. Each checkpoint carries optimizer, model, best model, RNG and shuffle state. Only after a completed result passes checksum verification are its rolling resume files retired. The best weights remain on the ephemeral runtime at `bench.local/<name>/<seed>/best.pt` until the runtime is discarded. They are for this comparison only. Save a private copy separately if long-term weight retention is needed. Never commit private outputs.
+
+The shortlist is an input to a future separately authorized Stage 2 protocol. Its current primary path still expects the historical pair. Do not truncate the shortlist to fit it. For each selected architecture verify source feasibility and reproduce fresh matched clean ImageNet baselines for the sequential and multi-dataset arms. Never subtract historical scores or this screening leaderboard from transfer metrics.
+
+## Verification ledger
+
+- `python -m pytest -q tests` covers the V2 replay with missing official images, cache checks, two added feature extractors, eligibility and inclusion boundaries, paired labels, incomplete matrices, corruption and epoch recovery.
+- `OMP_NUM_THREADS=1 python scripts/smoke_clean_stage1.py` runs the eight-by-three synthetic CPU matrix at reduced resolution for two epochs with random initialization. It needs no private data or downloaded weights.
+- Release checks also exercise both views at 384 for every architecture with random weights and the existing Stage 2 synthetic smoke test. Real GPU training and ranking require the private data and explicit start.

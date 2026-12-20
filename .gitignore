@@ -62,3 +62,7 @@ Sanvia_Domain_Adabtion_Datasets/
 
 # Private image similarity scores, reviewer decisions and worksheets
 **/source_reviews/
+
+# Private clean Stage 1 run and local cache
+SANVIA_Stage1_Clean_Expanded/
+sanvia_clean_work/
