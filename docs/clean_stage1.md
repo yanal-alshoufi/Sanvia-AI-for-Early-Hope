@@ -30,6 +30,14 @@ If you already started on [the initial notebook revision](https://colab.research
 
 The wrapper holds the original Drive writer lock, copies verified completed reports into a local working directory and calls the pinned benchmark one run at a time. It copies only the ImageNet initialization records, history, metrics, predictions and completion marker back to the protocol folder. The marker goes last. Epoch checkpoints and best weights stay on the VM. Losing that VM can cost the in-progress run or an unpublished result. A new VM can resume at the next verified run boundary. Report the storage mode in timing comparisons because checkpoint I/O can affect wall-clock training time.
 
+### Optional input acceleration in the local recovery notebook
+
+Enable `FAST_INPUT` in section 4 of the local recovery notebook before preparing a fresh session. In a running session, finish or interrupt section 5 first and retain the same VM. For a live upgrade run just the helper block inside `if FAST_INPUT` after preparation. It fetches one helper by immutable Git blob and checks SHA-256 before execution, leaving the trainer checkout at `bd307cc`. It does not start training. Check the logged next job and saved epoch. Zero means no local resume marker. Resume using the original confirmation in section 5 only after `FAST INPUT READY`. Repeated activation in the same cell is unnecessary. After a run, `run_local.fast_cache.close()` followed by `run_local = run_local.original` releases the cache and restores normal loading.
+
+The optional helper parallelizes only deterministic preprocessing on the original retained, locally staged development PNGs. One grayscale FP32 image is cached per distinct local path before random augmentation, channel replication and ImageNet normalization. The footprint is 0.5625 MiB per 384² image. Use host RAM if the available budget covers the cache plus 5 GiB, otherwise use a temporary local file. A low-memory interruption can be retried with `prefer_ram=False`. The cache is private, ephemeral and never copied to Drive. The original PNG and the cached tensor must each match their SHA-256 at use. A changed input aborts the run.
+
+The check compares up to 16 training and 8 validation batches, including images, labels, masks, sample order and final generator states against the frozen loader. It restores RNG state and requires faster sampled loading before enabling the wrapper. Loader timing excludes cache construction, GPU training and verification of the comparison itself. The original augmentation, batching, shuffle, epoch checkpoint, scoring and selection logic remain in effect. A separate small private record under `input_timing/` identifies the helper and execution mode for requested runs. A resumed run can contain epochs under both modes. Never use those timings as a controlled hardware comparison.
+
 ## Frozen protocol
 
 The roster is ResNet50, DenseNet121, InceptionV3, MobileNetV3-Large, EfficientNet-B4, EfficientNetV2-S, ConvNeXt-Tiny and Swin-V2-T. The latter two use the torchvision ConvNeXt Tiny and Swin Transformer V2 Tiny ImageNet-1K V1 weights. Each architecture's initial tensor digest must agree across seeds. ConvNeXt retains its final normalization and flattening. Swin retains its pooled features. The experiment uses the existing CC/MLO concatenation, optional verified age branch, two output heads and train-fitted preprocessing, age and weights. It tests backbone replacement only.
@@ -51,6 +59,8 @@ Reserve free space for two rotating checkpoint slots while the active epoch stat
 The shortlist is an input to a future separately authorized Stage 2 protocol. Its current primary path still expects the historical pair. Do not truncate the shortlist to fit it. For each selected architecture verify source feasibility and reproduce fresh matched clean ImageNet baselines for the sequential and multi-dataset arms. Never subtract historical scores or this screening leaderboard from transfer metrics.
 
 ## Verification ledger
+
+- Tests cover RAM and local disk input equivalence, tampered PNG and tensor rejection, test-row rejection, RNG restoration, storage selection, explicit confirmation, scoped loader restoration, and a synthetic interruption that resumes using accelerated input with identical predictions and best weights.
 
 - The local storage tests simulate a 140 MiB Drive, real completion-file checks, the next VM, interrupted publication, corruption, checkpoint conflicts, low report space and empty confirmation. The trainer and quota are simulated for these tests.
 
