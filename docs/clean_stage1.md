@@ -38,6 +38,12 @@ The optional helper parallelizes only deterministic preprocessing on the origina
 
 The check compares up to 16 training and 8 validation batches, including images, labels, masks, sample order and final generator states against the frozen loader. It restores RNG state and requires faster sampled loading before enabling the wrapper. Loader timing excludes cache construction, GPU training and verification of the comparison itself. The original augmentation, batching, shuffle, epoch checkpoint, scoring and selection logic remain in effect. A separate small private record under `input_timing/` identifies the helper and execution mode for requested runs. A resumed run can contain epochs under both modes. Never use those timings as a controlled hardware comparison.
 
+### Overlapping one batch with training
+
+In section 4 of the local resume notebook enable `PREFETCH_INPUT` for an optional input-only benchmark on the same runtime. It enables `FAST_INPUT` first. When the cache is already active, run only the helper block under `if PREFETCH_INPUT` between runs. No new PNG cache is needed. The cell measures the current method, two CPU preparation threads and four threads, then measures them in reverse order. It times up to 20 training and six validation batches per pass. Input values, sample IDs, masks, labels, order and final generator states must match exactly. A candidate needs at least a 1.05× speed ratio against serial loading on the median of two passes. Otherwise section 5 keeps the existing loader. Actual epoch speed also depends on the backbone and GPU. Confirm the next pending job before section 5. Only one session should be writing results.
+
+The pinned trainer and model stay unchanged. The wrapper samples transform parameters and any Gaussian noise in sequence, runs the original per-view operations and SHA checks on CPU threads, and returns paired samples in sampler order. Only one future batch is prepared during computation. It restores the expected Python and CPU Torch random states at the boundary, recomputing the batch if the model consumed those streams. The existing epoch-boundary checkpoint and validation policy apply. A private `input_timing/prefetch-*.json` records the helper digest, input times and requested jobs. If enabled, `run_local = run_local.original` between runs restores cache-only loading. Never compare wall-clock times across different loader modes as if they used identical hardware and scheduling.
+
 ## Frozen protocol
 
 The roster is ResNet50, DenseNet121, InceptionV3, MobileNetV3-Large, EfficientNet-B4, EfficientNetV2-S, ConvNeXt-Tiny and Swin-V2-T. The latter two use the torchvision ConvNeXt Tiny and Swin Transformer V2 Tiny ImageNet-1K V1 weights. Each architecture's initial tensor digest must agree across seeds. ConvNeXt retains its final normalization and flattening. Swin retains its pooled features. The experiment uses the existing CC/MLO concatenation, optional verified age branch, two output heads and train-fitted preprocessing, age and weights. It tests backbone replacement only.
@@ -59,6 +65,8 @@ Reserve free space for two rotating checkpoint slots while the active epoch stat
 The shortlist is an input to a future separately authorized Stage 2 protocol. Its current primary path still expects the historical pair. Do not truncate the shortlist to fit it. For each selected architecture verify source feasibility and reproduce fresh matched clean ImageNet baselines for the sequential and multi-dataset arms. Never subtract historical scores or this screening leaderboard from transfer metrics.
 
 ## Verification ledger
+
+- Lookahead tests cover all-augmentation batches, shared and independent view parameters, stochastic CPU work between batches, sampler and RNG state across epochs, corrupted inputs, failed activation, interrupted training and exact synthetic predictions and best weights across resumption.
 
 - Tests cover RAM and local disk input equivalence, tampered PNG and tensor rejection, test-row rejection, RNG restoration, storage selection, explicit confirmation, scoped loader restoration, and a synthetic interruption that resumes using accelerated input with identical predictions and best weights.
 
