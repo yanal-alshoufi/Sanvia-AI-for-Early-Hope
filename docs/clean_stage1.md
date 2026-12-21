@@ -20,6 +20,16 @@ With local staging and `REUSE_LOCAL=True`, the notebook hashes each retained loc
 
 If you already started on [the initial notebook revision](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/bd307cc3d78e457409f27f4d735b87ba70022529/notebooks/Sanvia_Stage1_Clean_Expanded.ipynb), keep that checkout to resume the original protocol. In a fresh runtime pin the repository to the recorded commit after cloning, before importing SANVIA. The notebook URL alone does not pin the checkout.
 
+### Recovery when Drive cannot hold rotating checkpoints
+
+[Open the local checkpoint recovery notebook](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage1-clean-expanded/notebooks/Sanvia_Stage1_Local_Resume.ipynb) for an existing experiment at `bd307cc3d78e457409f27f4d735b87ba70022529` with a completed ResNet50 run at seed 42 and no active Drive checkpoint. The first cell checks out the exact original trainer in a separate directory. Existing protocol identity, source digest, Torch and TorchVision versions, reviewed target, regression evidence and completed outputs must all verify. Use a single GPU runtime with one writer.
+
+1. Run sections 1–4 in order. Verify the protocol and next pending job in section 3. A fresh VM restages the retained development images on the local disk.
+2. Section 5 defaults to one run. Enter `TRAIN CLEAN STAGE 1` to start. Wait for `Verified on Drive` before discarding the runtime. Set `RUN_LIMIT=0` for the remaining queue. The original trainer enforces its 1.15 GiB space check on the disks holding checkpoints. The wrapper reserves 16 MiB of free Drive space before each new run for small reports. Quota estimates can lag.
+3. If copying fails, keep the same runtime and use `SYNC_ONLY=True` in section 5 to retry publication without training. Conflicting files or an incomplete Drive report without its local counterpart require inspection. Do not overwrite them. Section 6 verifies all 24 results on Drive before generating the final selection.
+
+The wrapper holds the original Drive writer lock, copies verified completed reports into a local working directory and calls the pinned benchmark one run at a time. It copies only the ImageNet initialization records, history, metrics, predictions and completion marker back to the protocol folder. The marker goes last. Epoch checkpoints and best weights stay on the VM. Losing that VM can cost the in-progress run or an unpublished result. A new VM can resume at the next verified run boundary. Report the storage mode in timing comparisons because checkpoint I/O can affect wall-clock training time.
+
 ## Frozen protocol
 
 The roster is ResNet50, DenseNet121, InceptionV3, MobileNetV3-Large, EfficientNet-B4, EfficientNetV2-S, ConvNeXt-Tiny and Swin-V2-T. The latter two use the torchvision ConvNeXt Tiny and Swin Transformer V2 Tiny ImageNet-1K V1 weights. Each architecture's initial tensor digest must agree across seeds. ConvNeXt retains its final normalization and flattening. Swin retains its pooled features. The experiment uses the existing CC/MLO concatenation, optional verified age branch, two output heads and train-fitted preprocessing, age and weights. It tests backbone replacement only.
@@ -41,6 +51,8 @@ Reserve free space for two rotating checkpoint slots while the active epoch stat
 The shortlist is an input to a future separately authorized Stage 2 protocol. Its current primary path still expects the historical pair. Do not truncate the shortlist to fit it. For each selected architecture verify source feasibility and reproduce fresh matched clean ImageNet baselines for the sequential and multi-dataset arms. Never subtract historical scores or this screening leaderboard from transfer metrics.
 
 ## Verification ledger
+
+- The local storage tests simulate a 140 MiB Drive, real completion-file checks, the next VM, interrupted publication, corruption, checkpoint conflicts, low report space and empty confirmation. The trainer and quota are simulated for these tests.
 
 - Colab recovery tests exercise a rebuilt benchmark, missing and changed setup, cancellation, explicit consent, local SHA-256 checks, selective repair, altered originals and test-row rejection.
 
