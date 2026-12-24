@@ -131,3 +131,38 @@ def test_accumulated_weighted_gradients_equal_one_effective_batch():
         partial, _ = masked_loss({"p": z}, b, TASKS, w, denominator)
         partial.backward()
     torch.testing.assert_close(x.grad, ref)
+
+
+@pytest.mark.parametrize("strategy", ["sequential", "multi-dataset"])
+def test_replay_unsaved_updates_is_exact(tmp_path, strategy):
+    cfg = dict(SETTINGS, warmup_updates=1, train_updates=17, eval_every=9, checkpoint_every=8)
+    datasets = {"A": Samples(), "B": Samples()}
+    stage = plan_sources(list(datasets), cfg, strategy, 42)[0]
+
+    def execute(path, interval, stop=None):
+        set_global_seed(42)
+        model = SourceModel(Backbone(), {k: TASKS for k in datasets})
+        history, _ = run_stage(
+            model,
+            datasets,
+            datasets,
+            {s: {} for s in datasets},
+            dict(cfg, checkpoint_every=interval),
+            torch.device("cpu"),
+            stage,
+            dict(seed=42),
+            path,
+            True,
+            {},
+            interrupt_after=stop,
+        )
+        final = load_checkpoint(path / stage[0] / "last_checkpoint.pt")
+        return model.state_dict(), final["model"], [(r["loss"], r["sample_ids"]) for r in history]
+
+    before = execute(tmp_path / "every", 1)
+    with pytest.raises(InterruptedError):
+        execute(tmp_path / "sparse", 8, (stage[0], 15))
+    after = execute(tmp_path / "sparse", 8)
+    for a, b in zip(before[:2], after[:2]):
+        assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
+    assert before[-1] == after[-1]

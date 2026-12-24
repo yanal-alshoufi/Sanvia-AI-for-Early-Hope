@@ -19,6 +19,7 @@ clean_archive: null  # Private protocol directory. No real training without vali
 selection_sha256: null
 work_root: null  # Optional local scratch for large artifacts
 training_scope: null
+private_backup: false  # Requires explicit consent for private storage of weights and validation rows.
 stage_images: false
 fast_input: false
 fast_compute: false
@@ -82,6 +83,7 @@ source_training:
   train_updates: 64
   quotas: {}
   eval_every: 16
+  checkpoint_every: 8  # Also commit at validation and phase boundaries.
   frozen_head_lr: 0.001
   head_lr: 0.0001
   backbone_lr: 0.00001

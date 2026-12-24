@@ -17,10 +17,12 @@ from filelock import FileLock
 from sanvia.mlops.git_metadata import get_git_metadata
 from sanvia.models.backbone_factory import get_backbone_spec, weights_metadata
 from sanvia.stage2.adapters import ADAPTERS, adapter_for
+from sanvia.stage2.archived_audit import reviewed_directory
 from sanvia.stage2.audit import audit_sources
 from sanvia.stage2.comparison import compare, handoff
 from sanvia.stage2.portable import handoff_classifiers, verify_target
 from sanvia.stage2.preprocessing import pixels, preprocess
+from sanvia.stage2.publication import CompletedStore
 from sanvia.stage2.raster import Raster
 from sanvia.stage2.references import ARMS, BACKBONES, check_archive, clean_snapshot, reference_row, validate_predictions
 from sanvia.stage2.source_pairs import load_votes
@@ -59,7 +61,7 @@ def configuration(repo: Path, overrides: dict | None = None) -> dict:
             "Invalid clean transfer matrix or bootstrap budget",
         )
     if cfg["mode"] == "pilot":
-        cfg["source_training"].update(warmup_updates=1, train_updates=2, quotas={}, eval_every=3)
+        cfg["source_training"].update(warmup_updates=1, train_updates=2, quotas={}, eval_every=3, checkpoint_every=1)
     require(
         cfg["mode"] in {"audit", "smoke", "pilot", "full"} and (cfg["mode"] == "smoke" or cfg["pretrained"] is True),
         "Real experiments require ImageNet initialization",
@@ -84,6 +86,7 @@ def configuration(repo: Path, overrides: dict | None = None) -> dict:
     require(not cfg.get("synthetic") or cfg["mode"] == "smoke", "Synthetic fixtures require smoke mode")
     require(0 < cfg["validation_fraction"] < 1, "Invalid source validation fraction")
     t = cfg["source_training"]
+    require(type(t["checkpoint_every"]) is int and 1 <= t["checkpoint_every"] <= 8, "Source checkpoint interval must be 1 to 8")
     require(
         all(isinstance(t[k], int) and t[k] > 0 for k in ("batch_size", "accumulation", "eval_every", "train_updates"))
         and t["workers"] >= 0
@@ -206,6 +209,16 @@ class Benchmark:
         self.out.mkdir(parents=True, exist_ok=True)
         if cfg["cache"]:
             Path(cfg["cache"]).mkdir(parents=True, exist_ok=True)
+        self.store = None
+        if cfg.get("private_backup"):
+            require(
+                cfg["private_backup"] is True
+                and cfg.get("work_root")
+                and not work.is_relative_to(output)
+                and self.mode in ("pilot", "full", "smoke"),
+                "Private recovery requires separate roots and training mode",
+            )
+            self.store = CompletedStore(output / "clean_verified" / self.mode / self.key, self.out)
         self.storage = {
             str(path): shutil.disk_usage(path).free for path in [self.out, *([Path(cfg["cache"])] if cfg["cache"] else [])]
         }
@@ -228,6 +241,12 @@ class Benchmark:
             source_review_id=cfg.get("source_review_id"),
         )
         self.audit_dir = self.out / "audit" if cfg.get("synthetic") else output / "audits" / config_hash(policy, 24)
+        self.policy_key = config_hash(policy, 64)
+        if cfg.get("reviewed_source_sha256"):
+            require(
+                self.references and not cfg.get("preview_images"), "Read-only replay requires the clean target without previews"
+            )
+            self.audit_dir = reviewed_directory(cfg, self.snapshot.data, self.registry)
         self.audit_id = None
         self.data = None
 
@@ -286,6 +305,11 @@ class Benchmark:
                 "Configure the official CBIS training and test case descriptions before auditing",
             )
         marker = self.audit_dir / "accepted.json"
+        if self.cfg.get("reviewed_source_sha256"):
+            require(
+                self.audit_dir == reviewed_directory(self.cfg, self.snapshot.data, self.registry) and marker.is_file(),
+                "Archived source evidence changed",
+            )
         if marker.exists():
             accepted = load_json(marker)
             data = {}
@@ -331,6 +355,10 @@ class Benchmark:
             save_json({s: d["fingerprint"] for s, d in self.data.items()}, marker)
         SCAN_LOG.info("Source checks passed | writing review and previews")
         self.audit_id = config_hash(dict(directory=self.audit_dir.name, manifest=load_json(marker)), 64)
+        if self.cfg.get("reviewed_source_sha256"):
+            self.audit_id = config_hash(
+                dict(policy=self.policy_key, prior=self.audit_id, record=self.cfg["reviewed_source_sha256"]), 64
+            )
         save_json(dict(audit_id=self.audit_id, budget=self.budget_review()), self.out / "review.json")
         save_json(self.provenance(), self.out / "reproducibility_report.json")
         if self.cfg["dvc"] and not (self.out / "dvc_status.json").exists():
@@ -435,7 +463,10 @@ class Benchmark:
                 continue
             src = out / "source/source_adapted_backbone.pt"
             do_source = arm != "imagenet" and action in ("run-all", "train-" + arm)
+            if self.store and arm != "imagenet" and (do_source or not action.startswith("train-")):
+                self.store.restore(src.parent, identity)
             if do_source:
+                print(row["experiment"], name, arm, "source", flush=True)
                 completed = src.parent / "completed.json"
                 if completed.exists():
                     meta = load_json(completed)
@@ -460,10 +491,14 @@ class Benchmark:
                             self.device,
                             tracker,
                         )
+                if self.store:
+                    self.store.publish(src.parent, identity)
             if action.startswith("train-"):
                 continue
             probe = action == "linear-probe"
             folder = out / ("linear_probe" if probe else "target")
+            if self.store and not probe and arm != "imagenet":
+                self.store.restore(folder, identity)
             summary = folder / "target_summary.json"
             if (folder / "target_complete.json").exists():
                 require(summary.is_file(), "Missing summary for a committed target")
@@ -494,6 +529,7 @@ class Benchmark:
                         save_json(self.compute, self.out / "compute_probe.json")
                     if self.compute[name]["optimized"]:
                         options["measured_trainer"] = compute.MeasuredTrainer
+                print(row["experiment"], name, arm, "target", flush=True)
                 LOG.info("Controlled target training %s/%s/%s", name, seed, arm)
                 with tracked(self.out, folder, identity, self.cfg["mlflow"]) as tracker:
                     train_target(
@@ -537,6 +573,8 @@ class Benchmark:
                 "Completed target identity mismatch",
             )
             if arm != "imagenet" and not probe:
+                if self.store and action in {"finetune-vindr", "run-all"}:
+                    self.store.publish(folder, identity)
                 save_json(
                     dict(
                         source_export_sha256=result["initial_sha256"],

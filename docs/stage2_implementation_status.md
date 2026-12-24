@@ -1,3 +1,11 @@
+# Performance and recovery update after a014da0
+
+Colab matched the three references and all nine planned experiment positions. Source metadata and file lists matched. See [storage and performance](stage2_storage.md) for the measured CPU sizes, cadence, permissions and remaining runtime checks.
+
+The regression suite was split into two disjoint groups. The 320 other tests and the 20 source-training, runtime and transfer tests passed with nine Matplotlib deprecation warnings in total. Synthetic fault injection verified bitwise agreement of final and best source parameters, sample order and losses after replaying uncommitted updates in both schedules. The target monitor produced identical predictions. The tests also checked a failed pointer update, corrupt states, disabled permission inheritance and restoration of published phases in the nine-result fixture. A separate private check matched the archived evidence and rejected a changed CMMD task. No GPU pilot or FULL run was performed.
+
+---
+
 # Clean Stage 2 implementation ledger
 
 The separate work branch extends the clean benchmark and preserves its historical training archive. See [current status](PROJECT_STATUS.md) and [protocol, experiment registry and recovery](clean_transfer.md). The remaining entries cover earlier branches.

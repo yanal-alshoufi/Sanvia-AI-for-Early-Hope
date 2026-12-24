@@ -16,11 +16,12 @@ from sanvia.evaluation.evaluator import autocast_context, batch_to_device
 from sanvia.evaluation.metrics import compute_task_metrics
 from sanvia.models.backbone_factory import build_backbone
 from sanvia.stage2.export import export_backbone, load_export, verify_initialization
+from sanvia.stage2.runtime import Journal, progress
 from sanvia.stage2.source_data import SourceDataset, draws, loader
 from sanvia.stage2.source_model import SourceModel, label_mass, masked_loss
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.training.checkpointing import capture_rng_state, load_checkpoint, restore_rng_state, save_checkpoint
-from sanvia.utils.io import save_json, sha256_file
+from sanvia.utils.io import load_json, save_json, sha256_file
 from sanvia.utils.seed import set_global_seed
 
 
@@ -87,14 +88,13 @@ def source_scores(model, datasets: dict, names: list[str], settings: dict, devic
 def run_stage(
     model, train, val, weights, settings, device, stage, identity, out, resume, origin, tracker=None, interrupt_after=None
 ):
-    """Save model, optimizer, RNG and per-source draw positions after every committed update."""
+    """Save model, optimizer, RNG and per-source draw positions at committed update boundaries."""
     name, steps, seen = stage
     folder = out / name
     folder.mkdir(parents=True, exist_ok=True)
-    last, best = folder / "last_checkpoint.pt", folder / "best.pt"
-    ckpt = load_checkpoint(last) if last.exists() else None
+    journal = Journal(folder, identity, stage, settings)
+    ckpt = journal.restore(resume)
     if ckpt:
-        require(resume and ckpt["identity"] == identity and ckpt["stage"] == name, "Incompatible or unrequested source resume")
         model.load_state_dict(ckpt["model"])
     pos = ckpt["step"] if ckpt else 0
     counts = Counter(ckpt["draws"] if ckpt else {})
@@ -116,6 +116,7 @@ def run_stage(
         streams[s] = iter(loader(train[s], settings, stream, seed))
     if ckpt:
         restore_rng_state(ckpt["rng"])
+    started = time.perf_counter()
     for step in range(pos, len(steps)):
         s, frozen, replay = steps[step]
         if active_phase != frozen:
@@ -133,6 +134,7 @@ def run_stage(
                 optimizer.load_state_dict(ckpt["optimizer"])
                 scheduler.load_state_dict(ckpt["scheduler"])
                 scaler.load_state_dict(ckpt["scaler"])
+        ckpt = None
         model.set_phase(frozen)
         start = time.perf_counter()
         optimizer.zero_grad(set_to_none=True)
@@ -185,52 +187,61 @@ def run_stage(
             task_losses=dict(task_losses),
             seconds=time.perf_counter() - start,
         )
+        measured = time.perf_counter()
+        validation_s = 0.0
+        best_save_s = 0.0
         if (step + 1) % settings["eval_every"] == 0 or step + 1 == len(steps):
             scores = source_scores(model, val, seen, settings, device)
+            validation_s = time.perf_counter() - measured
             rec["validation"] = {k: v["score"] for k, v in scores.items()}
             score = rec["validation"][name] if name != "joint" else float(np.mean(list(rec["validation"].values())))
             if score > best_score:
                 best_score, best_step = score, step + 1
+                best_start = time.perf_counter()
                 save_checkpoint(
                     folder / f"best-{best_step}.pt",
                     dict(identity=identity, model=model.state_dict(), validation=scores, step=best_step),
                 )
+                best_save_s = time.perf_counter() - best_start
+        rec["best_save_s"] = best_save_s
+        rec["validation_s"] = validation_s
+        rec["peak_gpu_mb"] = torch.cuda.max_memory_allocated(device) / 2**20 if device.type == "cuda" else 0.0
         history.append(rec)
         if tracker:
             tracker.log_metrics({f"{name}.source_loss": rec["loss"]}, step + 1)
-        save_checkpoint(
-            last,
-            dict(
-                identity=identity,
-                stage=name,
-                step=step + 1,
-                model=model.state_dict(),
-                optimizer=optimizer.state_dict(),
-                scheduler=scheduler.state_dict(),
-                scaler=scaler.state_dict(),
-                rng=capture_rng_state(),
-                draws=dict(counts),
-                best_score=best_score,
-                best_step=best_step,
-                frozen=frozen,
-                history=history,
-                mlflow_run_id=tracker.run_id if tracker else None,
-                accumulation_pending=0,
-            ),
-        )
-        # The committed last checkpoint names its best. An interrupted replacement
-        # cannot invalidate its previous best before this commit.
-        for old in folder.glob("best-*.pt"):
-            if old.name != f"best-{best_step}.pt":
-                old.unlink()
+        if step + 1 in journal.slots:
+            write_start = time.perf_counter()
+            size = journal.commit(
+                dict(
+                    identity=identity,
+                    stage=name,
+                    step=step + 1,
+                    model=model.state_dict(),
+                    optimizer=optimizer.state_dict(),
+                    scheduler=scheduler.state_dict(),
+                    scaler=scaler.state_dict(),
+                    rng=capture_rng_state(),
+                    draws=dict(counts),
+                    best_score=best_score,
+                    best_step=best_step,
+                    frozen=frozen,
+                    history=history,
+                    mlflow_run_id=tracker.run_id if tracker else None,
+                    accumulation_pending=0,
+                )
+            )
+            saved = time.perf_counter() - write_start + best_save_s
+            save_json(dict(step=step + 1, checkpoint_s=saved, bytes=size), folder / f"save-{step + 1:04d}.json")
+            progress(name, step + 1, len(steps), time.perf_counter() - started, step + 1 - pos, device, validation_s, saved)
         if interrupt_after == (name, step + 1):
             raise InterruptedError("Injected optimizer-boundary interruption")
     chosen = folder / f"best-{best_step}.pt"
+    journal.check_best(best_step)
     selected = load_checkpoint(chosen)
     require(selected["identity"] == identity and selected["step"] == best_step, "Invalid source-stage best checkpoint")
     model.load_state_dict(selected["model"])
     # Small filesystem pointer avoids duplicating a full optimizer checkpoint.
-    save_json(dict(file=chosen.name, sha256=sha256_file(chosen), step=best_step), best.with_suffix(".json"))
+    save_json(dict(file=chosen.name, sha256=sha256_file(chosen), step=best_step), folder / "best.json")
     return history, selected["validation"]
 
 
@@ -304,6 +315,7 @@ def train_source(
     pd.DataFrame(budget).to_csv(out / "budget.csv", index=False)
     history = []
     matrix = {}
+    started = time.perf_counter()
     for stage in stages:
         rows, scores = run_stage(
             model, train, val, weights, settings, device, stage, identity, out, resume, origin, tracker, interrupt_after
@@ -311,6 +323,20 @@ def train_source(
         history.extend(dict(r, stage=stage[0]) for r in rows)
         matrix[stage[0]] = {s: m["score"] for s, m in scores.items()}
         save_json(scores, out / stage[0] / "best_validation.json")
+    writes = [load_json(p) for folder, _, _ in stages for p in sorted((out / folder).glob("save-*.json"))]
+    save_json(
+        dict(
+            elapsed_this_session_s=time.perf_counter() - started,
+            updates=len(history),
+            checkpoint_count=len(writes),
+            checkpoint_bytes=sum(w["bytes"] for w in writes),
+            checkpoint_s=sum(w["checkpoint_s"] for w in writes),
+            validation_s=sum(h["validation_s"] for h in history),
+            update_s=sum(h["seconds"] for h in history),
+            peak_gpu_mb=max(h["peak_gpu_mb"] for h in history),
+        ),
+        out / "source_timings.json",
+    )
     save_json(history, out / "source_history.json")
     df = pd.DataFrame(history)
     df.drop(columns=["sample_ids"]).to_csv(out / "source_history.csv", index=False)

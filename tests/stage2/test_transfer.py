@@ -13,6 +13,7 @@ from sanvia.data.age_processing import AgeProcessor
 from sanvia.stage2.cli import smoke_config
 from sanvia.stage2.pipeline import Benchmark, configuration
 from sanvia.stage2.portable import handoff_classifiers, load_classifier, package
+from sanvia.stage2.publication import CompletedStore
 from sanvia.stage2.references import BACKBONES, validate_predictions
 from sanvia.utils.io import load_json, sha256_file
 
@@ -53,6 +54,7 @@ def test_nine_results_and_classifier_recovery(tmp_path, monkeypatch):
         monkeypatch.setattr(torchvision.models, model, lambda weights, width=dim: SmallEncoder(width))
     cfg = dict(smoke_config(tmp_path), clean_smoke=True, selection=dict(bootstrap_iterations=2000))
     bench = Benchmark(ROOT, cfg)
+    bench.store = CompletedStore(tmp_path / "private_backup", bench.out)
     td = bench.snapshot.data
     td.age_enabled = True
     td.age_processor = AgeProcessor().fit(np.array([40.0, 50.0]))
@@ -63,6 +65,14 @@ def test_nine_results_and_classifier_recovery(tmp_path, monkeypatch):
     assert len(list(out.glob("*/*/*/source/completed.json"))) == 6
     rows = [load_json(p) for p in out.glob("*/*/*/target/target_summary.json")]
     assert len(rows) == 9 and all(r["seed"] == 42 for r in rows)
+    assert len(list(bench.store.root.rglob("verified.json"))) == 12
+    example = out / BACKBONES[0] / "42" / "sequential"
+    original = sha256_file(example / "target/vindr_best_model.pt")
+    example.rename(tmp_path / "simulated_old_session")
+    bench.execute("run-all")
+    assert sha256_file(example / "target/vindr_best_model.pt") == original
+    assert not any(example.rglob("last_checkpoint.pt"))
+    assert not (example / "target/learning_curves.png").exists()
     before = {p: p.stat().st_mtime_ns for p in out.glob("*/*/*/target/vindr_best_model.pt")}
     bench.execute("run-all")
     assert all(p.stat().st_mtime_ns == stamp for p, stamp in before.items())

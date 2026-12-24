@@ -163,8 +163,9 @@ def train_target(
     trainer_type = TargetTrainer
     if identity.get("imagenet"):
         from sanvia.clean_stage1.training import RollingTrainer
+        from sanvia.stage2.runtime import monitored
 
-        trainer_type = measured_trainer or RollingTrainer
+        trainer_type = monitored(measured_trainer or RollingTrainer)
     trainer = trainer_type(
         model, cfg, train, val, criterion, device, out, ckid, dict(mlflow_run_id=tracker.run_id if tracker else None), tracker
     )
@@ -174,6 +175,14 @@ def train_target(
     else:
         trainer.last_path = out / "last_checkpoint.pt"
     result = trainer.fit(resume=resume)
+    if identity.get("imagenet"):
+        from sanvia.utils.io import load_json
+
+        save_json([load_json(file) for file in sorted(out.glob("timing-*.json"))], out / "target_timings.json")
+    else:
+        save_json(
+            [dict(epoch=h["epoch"], epoch_time_s=h["epoch_time_s"]) for h in result["history"]], out / "target_timings.json"
+        )
     if measured_trainer:
         save_json(trainer.timings, out / "compute_timings.json")
     history = result.pop("history")

@@ -15,9 +15,9 @@ Current branch `stage2-clean-three-backbones`. Use [the clean registry and recov
 |---|---|---|
 | 1 | COMPLETED | Replayed 24 clean records, 96 file digests and validation evidence. Keep training variability and validation uncertainty separate. |
 | 2 | COMPLETED | Recorded literature review and methodological limitations in the private report. |
-| 3 | COMPLETED | Implemented the nine-cell design, strict imports, paired analyses and portable classifier export. Run CHECK in the intended environment before accepting matched baselines. |
-| 4 | IN PROGRESS | Verified all 19 pinned source audit files, manifests, registry, patient partitions, label counts and recorded exact image hashes. Review current inventory and source approval for the new revision separately. |
-| 5 | PENDING | Measure available disk, Drive capacity, checkpoint costs and accelerator parity. Test recovery across a runtime replacement before FULL. |
+| 3 | COMPLETED | Implemented the nine-cell design, strict imports, paired analyses and portable classifier export. Colab CHECK matched all three references at `a014da0`. Repeat on the selected training revision. |
+| 4 | COMPLETED | Source evidence, annotation hashes, file lists and partitions matched. CHECK did not verify live pixels. Verify source bytes and the new audit identity before any pilot. |
+| 5 | IN PROGRESS | [Storage and recovery](stage2_storage.md) implemented and tested on CPU fixtures. Confirm space on the actual runtime, then measure GPU performance in the approved pilot. |
 | 6 | REQUIRES APPROVAL | Source-only GPU pilot for six arms. Record actual time, memory, storage and numerical stability. |
 | 7 | REQUIRES APPROVAL | Run six source fits and six new target fits only with three valid imports and explicit FULL authorization. Verify the local ZIP. |
 | 8 | PENDING | Report six baseline contrasts and three strategy contrasts, errors, support, negative transfer and resource use. |

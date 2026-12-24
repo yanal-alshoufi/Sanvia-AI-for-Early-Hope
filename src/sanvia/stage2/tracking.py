@@ -111,7 +111,10 @@ def tracked(output, folder, identity, enabled):
                 if (
                     path.is_file()
                     and path.suffix in {".json", ".csv", ".png", ".pt", ".yaml"}
-                    and path.name not in {"last_checkpoint.pt", "best.pt"}
+                    and (
+                        path.suffix != ".pt"
+                        or path.name in {"source_adapted_backbone.pt", "vindr_best_model.pt", "vindr_backbone.pt"}
+                    )
                 ):
                     tracker.call("log_artifact", path, str(path.parent.relative_to(folder)) if path.parent != folder else None)
             tracker.call("end", "FINISHED")
