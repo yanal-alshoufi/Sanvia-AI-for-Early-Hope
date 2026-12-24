@@ -329,7 +329,7 @@ def test_audit_review_across_sessions(releases, tmp_path, conflicted):
         with pytest.raises(ValueError, match="GPU runtime"):
             bench.execute("run-all")
         assert bench.audit_dir == audit.audit_dir and bench.data == audit.data
-        assert bench.budget_review()[0]["trainable_updates"] == (2 if mode == "pilot" else 64)
+        assert [r["trainable_updates"] for r in bench.budget_review()[:3]] == ([2] * 3 if mode == "pilot" else [96, 72, 24])
     raster(tmp_path / "CMMD/cmmd_png/FAKE7/1-1.png", 10000)
     with pytest.raises(ValueError, match="Source image changed"):
         Benchmark(ROOT, cfg, "cpu").execute("prepare")

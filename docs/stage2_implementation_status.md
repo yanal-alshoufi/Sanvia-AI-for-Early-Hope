@@ -1,3 +1,11 @@
+# FULL protocol revision after the T4 pilot
+
+The approved source allocation and transfer change is documented in the [clean transfer guide](clean_transfer.md#full-source-schedule). Historical pilot results remain separate. This implementation revises source training only. The clean VinDr split, target training, validation selection, seeds, experiment count and test lock are unchanged. A fresh execution identity prevents importing old source weights into this schedule.
+
+The local CPU checks included forcing the frozen checkpoint to win, interrupting after the last optimizer commit, re-entering each strategy, and comparing the six exported synthetic encoders with their final stage tensors. A separate synthetic run executed all 216 updates per strategy with 14 validation events, 27 checkpoint writes, 3,456 draws and 4,736 image views apiece. Both schedules produced identical within-source draw sequences and reproduced their own exports after re-entry. These checks used small substitute encoders. No full clinical training or official test access occurred.
+
+---
+
 # Source pilot and verification on access
 
 The Colab log for revision `125125c` records six successful source runs, 54 optimizer updates and six verified encoder exports on a Tesla T4. All six tracking checks passed. No target fine-tuning or official test ran. These are feasibility results only. The full source byte scan passed in both AUDIT and PILOT. The optimization below was implemented after those measurements.

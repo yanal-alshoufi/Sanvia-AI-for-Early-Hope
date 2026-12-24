@@ -18,8 +18,8 @@ Current branch `stage2-clean-three-backbones`. Use [the clean registry and recov
 | 3 | COMPLETED | Implemented the nine-cell design, strict imports, paired analyses and portable classifier export. Colab CHECK matched all three references at `a014da0`. Repeat on the selected training revision. |
 | 4 | COMPLETED | Source evidence, annotation hashes, file lists and partitions matched. Colab AUDIT on 125125c matched all 8,715 source files and the three reference scores. |
 | 5 | COMPLETED | [Storage and recovery](stage2_storage.md) tested with synthetic interruptions. Local storage and all six pilot exports passed on the T4 runtime. |
-| 6 | PILOT PASSED | Six source-only FP32 arms on 125125c passed. Keep the original evidence. Review timing assumptions, sampling fairness and source budget before FULL. |
-| 7 | REQUIRES APPROVAL | Run six source fits and six new target fits only with three valid imports and explicit FULL authorization. Verify the local ZIP. |
+| 6 | PILOT PASSED | Six source-only FP32 arms on 125125c passed. Keep the original evidence. The subsequent budget review retained 216 updates per arm and changed source allocation and transfer to stage endpoints. |
+| 7 | READY FOR REVIEW | Source updates 104/80/32 and final-stage transfer implemented. Six source fits and six target fits require separate FULL authorization and three valid reference imports. Verify the local ZIP. |
 | 8 | PENDING | Report six baseline contrasts and three strategy contrasts, errors, support, negative transfer and resource use. |
 | 9 | OPTIONAL | Predefine and authorize any ablations separately. |
 | 10 | PENDING | Lock selection, weights, calibration and thresholds using development evidence. |

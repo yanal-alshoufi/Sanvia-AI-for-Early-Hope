@@ -80,8 +80,9 @@ source_training:
   prefetch_factor: 2
   pin_memory: true
   warmup_updates: 8
-  train_updates: 64
-  quotas: {}
+  train_updates: null  # Uniform fallback for synthetic and pilot schedules only.
+  quotas: {CBIS-DDSM: 96, CMMD: 72, INbreast: 24}  # Unfrozen, plus 8 warm-up updates each.
+  transfer_checkpoint: stage_end
   eval_every: 16
   checkpoint_every: 8  # Also commit at validation and phase boundaries.
   frozen_head_lr: 0.001

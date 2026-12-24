@@ -21,15 +21,18 @@ from sanvia.stage2.source_data import SourceDataset, draws, loader
 from sanvia.stage2.source_model import SourceModel, label_mass, masked_loss
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.training.checkpointing import capture_rng_state, load_checkpoint, restore_rng_state, save_checkpoint
-from sanvia.utils.io import load_json, save_json, sha256_file
+from sanvia.utils.io import load_json, save_json
 from sanvia.utils.seed import set_global_seed
 
 
 def plan_sources(names: list[str], settings: dict, strategy: str, seed: int) -> list:
     """Each tuple specifies source, head-only warm-up, and optional replay."""
-    quotas = {s: int(settings["quotas"].get(s, settings["train_updates"])) for s in names}
+    quotas = {s: settings["quotas"].get(s, settings.get("train_updates")) for s in names}
     warm = settings["warmup_updates"]
-    require(all(v > 0 for v in quotas.values()) and warm >= 0, "Source update quotas must be positive")
+    require(
+        all(type(v) is int and v > 0 for v in quotas.values()) and type(warm) is int and warm >= 0,
+        "Source update quotas must be positive",
+    )
     rng = np.random.default_rng(seed)
     stages = []
     if strategy == "sequential":
@@ -163,6 +166,7 @@ def run_stage(
             total_loss += float(loss.detach())
             scaler.scale(loss).backward()
             effective += 1
+        require(math.isfinite(total_loss), "Non-finite source loss")
         require(effective > 0, "No supervised microbatches in a planned optimizer update")
         scaler.unscale_(optimizer)
         if origin and not frozen:
@@ -195,6 +199,7 @@ def run_stage(
             validation_s = time.perf_counter() - measured
             rec["validation"] = {k: v["score"] for k, v in scores.items()}
             score = rec["validation"][name] if name != "joint" else float(np.mean(list(rec["validation"].values())))
+            require(all(math.isfinite(v) for v in rec["validation"].values()), "Non-finite source validation")
             if score > best_score:
                 best_score, best_step = score, step + 1
                 best_start = time.perf_counter()
@@ -226,6 +231,7 @@ def run_stage(
                     best_step=best_step,
                     frozen=frozen,
                     history=history,
+                    final_validation=scores if step + 1 == len(steps) else None,
                     mlflow_run_id=tracker.run_id if tracker else None,
                     accumulation_pending=0,
                 )
@@ -239,10 +245,28 @@ def run_stage(
     journal.check_best(best_step)
     selected = load_checkpoint(chosen)
     require(selected["identity"] == identity and selected["step"] == best_step, "Invalid source-stage best checkpoint")
-    model.load_state_dict(selected["model"])
-    # Small filesystem pointer avoids duplicating a full optimizer checkpoint.
-    save_json(dict(file=chosen.name, sha256=sha256_file(chosen), step=best_step), folder / "best.json")
-    return history, selected["validation"]
+    # A frozen warm-up can win the validation metric. Keep that state for diagnostics only.
+    save_json(selected["validation"], folder / "best_validation.json")
+    save_json(dict(file=chosen.name, sha256=journal.best["sha256"], step=best_step), folder / "best.json")
+    del selected
+    # Restore the authenticated last optimizer boundary on completion and re-entry.
+    final = journal.restore(resume=True)
+    require(
+        final
+        and final["step"] == len(steps)
+        and not final["frozen"]
+        and final.get("final_validation")
+        and set(final["final_validation"]) == set(seen)
+        and all(torch.isfinite(v).all().item() for v in final["model"].values() if v.is_floating_point()),
+        "Missing, frozen or non-finite source stage endpoint",
+    )
+    model.load_state_dict(final["model"], strict=True)
+    pointer = load_json(journal.pointer)
+    save_json(
+        dict(selected_by="stage_end", step=final["step"], file=pointer["file"], sha256=pointer["sha256"]),
+        folder / "transfer.json",
+    )
+    return history, final["final_validation"]
 
 
 def train_source(
@@ -322,7 +346,7 @@ def train_source(
         )
         history.extend(dict(r, stage=stage[0]) for r in rows)
         matrix[stage[0]] = {s: m["score"] for s, m in scores.items()}
-        save_json(scores, out / stage[0] / "best_validation.json")
+        save_json(scores, out / stage[0] / "final_validation.json")
     writes = [load_json(p) for folder, _, _ in stages for p in sorted((out / folder).glob("save-*.json"))]
     save_json(
         dict(
@@ -350,6 +374,18 @@ def train_source(
             unique_samples=len(set(ids)),
             repeats=len(ids) - len(set(ids)),
             fraction=len(g) / len(df),
+        )
+    if cfg["mode"] == "full":
+        require(
+            len(history) == 216
+            and sum(r["frozen"] for r in history) == 24
+            and all(r["samples"] == 16 for r in history)
+            and all(
+                exposure[s]["updates"] == settings["warmup_updates"] + settings["quotas"][s]
+                and exposure[s]["images"] == sum(r["planned_images"] for r in budget if r["source"] == s)
+                for s in data
+            ),
+            "Realized source exposure differs from the approved FULL schedule",
         )
     save_json(exposure, out / "actual_budget.json")
     scores = pd.DataFrame.from_dict(matrix, orient="index")
@@ -385,7 +421,8 @@ def train_source(
             tasks=registry,
             preprocessing=pre,
             budget=budget,
-            selected_by="current-source or equal-dataset mean of per-source task means",
+            selected_by="stage_end",
+            transfer_stages={name: load_json(out / name / "transfer.json") for name, _, _ in stages},
             peak_gpu_mb=torch.cuda.max_memory_allocated() / 2**20 if device.type == "cuda" else 0,
         ),
     )

@@ -166,3 +166,97 @@ def test_replay_unsaved_updates_is_exact(tmp_path, strategy):
     for a, b in zip(before[:2], after[:2]):
         assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
     assert before[-1] == after[-1]
+
+
+@pytest.mark.parametrize("arm", ["sequential", "multi-dataset"])
+def test_approved_source_schedule(arm):
+    from sanvia.stage2.pipeline import configuration
+    from sanvia.stage2.runtime import boundaries
+
+    cfg = configuration(ROOT, {"mode": "full"})
+    settings = cfg["source_training"]
+    names = cfg["enabled_sources"]
+    assert names == ["CBIS-DDSM", "CMMD", "INbreast"]
+    stages = plan_sources(names, settings, arm, 42)
+    assert [len(seq) for _, seq, _ in stages] == ([104, 80, 32] if arm == "sequential" else [216])
+    steps = [step for _, seq, _ in stages for step in seq]
+    assert Counter(x for x, f, _ in steps if f) == dict.fromkeys(names, 8)
+    assert Counter(x for x, f, _ in steps if not f) == dict(zip(names, [96, 72, 24]))
+    assert len(steps) * settings["batch_size"] * settings["accumulation"] == 3456
+    assert sum(len(boundaries(seq, settings)) for _, seq, _ in stages) == 27
+    assert sum((len(seq) + 15) // 16 for _, seq, _ in stages) == 14
+    assert all(not seq[-1][1] for _, seq, _ in stages)
+    pilot = configuration(ROOT, {"mode": "pilot"})["source_training"]
+    assert sum(len(seq) for _, seq, _ in plan_sources(names, pilot, arm, 42)) == 9
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"quotas": {"CMMD": 64}},
+        {"train_updates": 64},
+        {"warmup_updates": 7},
+        {"batch_size": 4},
+        {"transfer_checkpoint": "best"},
+        {"amp": True},
+    ],
+)
+def test_reject_wrong_full_protocol(change):
+    from sanvia.stage2.pipeline import configuration
+
+    with pytest.raises(ValueError, match="FULL requires|completed stage"):
+        configuration(ROOT, dict(mode="full", source_training=change))
+
+
+@pytest.mark.parametrize("arm", ["sequential", "multi-dataset"])
+def test_frozen_best_cannot_replace_final_even_after_resume(tmp_path, monkeypatch, arm):
+    from sanvia.stage2 import source_training
+    from sanvia.utils.io import load_json, sha256_file
+
+    set_global_seed(42)
+    ds = {"A": Samples(), "B": Samples()}
+    cfg = dict(SETTINGS, eval_every=1, checkpoint_every=1)
+    stages = plan_sources(list(ds), cfg, arm, 42)
+    model = SourceModel(Backbone(), {s: TASKS for s in ds})
+
+    def score(model, datasets, names, settings, device):
+        frozen = not next(model.backbone.parameters()).requires_grad
+        return {s: {"score": 1.0 if frozen else 0.25} for s in names}
+
+    monkeypatch.setattr(source_training, "source_scores", score)
+    for stage in stages:
+        name, steps, _ = stage
+        path = tmp_path / name
+
+        def go(stop=None, stage=stage):
+            return run_stage(
+                model,
+                ds,
+                ds,
+                {s: {} for s in ds},
+                cfg,
+                torch.device("cpu"),
+                stage,
+                dict(seed=42),
+                tmp_path,
+                True,
+                {},
+                interrupt_after=stop,
+            )
+
+        with pytest.raises(InterruptedError):
+            go((name, len(steps)))
+        # Simulate losing the process after the final journal commit.
+        with torch.no_grad():
+            next(model.backbone.parameters()).zero_()
+        history, metrics = go()
+        assert len(history) == len(steps) and metrics[name if name != "joint" else "A"]["score"] == 0.25
+        transfer = load_json(path / "transfer.json")
+        assert transfer["step"] == len(steps) and transfer["selected_by"] == "stage_end"
+        assert transfer["sha256"] == sha256_file(path / transfer["file"])
+        assert load_json(path / "best.json")["step"] == 1
+        best = load_checkpoint(path / "best-1.pt")
+        final = load_checkpoint(path / transfer["file"])
+        assert not final["frozen"] and final["final_validation"] == metrics
+        assert all(torch.equal(t, final["model"][k]) for k, t in model.state_dict().items())
+        assert any(not torch.equal(t, best["model"][k]) for k, t in model.named_parameters() if k.startswith("backbone."))

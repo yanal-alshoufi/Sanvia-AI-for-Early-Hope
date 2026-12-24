@@ -78,6 +78,8 @@ def configuration(repo: Path, overrides: dict | None = None) -> dict:
             and cfg["selection"]["bootstrap_iterations"] >= 2000,
             "Invalid clean transfer matrix or bootstrap budget",
         )
+    if cfg["mode"] == "smoke":
+        cfg["source_training"]["quotas"] = {}
     if cfg["mode"] == "pilot":
         cfg["source_training"].update(warmup_updates=1, train_updates=2, quotas={}, eval_every=3, checkpoint_every=1)
     require(
@@ -104,9 +106,26 @@ def configuration(repo: Path, overrides: dict | None = None) -> dict:
     require(not cfg.get("synthetic") or cfg["mode"] == "smoke", "Synthetic fixtures require smoke mode")
     require(0 < cfg["validation_fraction"] < 1, "Invalid source validation fraction")
     t = cfg["source_training"]
+    require(t["transfer_checkpoint"] == "stage_end", "Source transfer requires the completed stage")
+    if cfg["mode"] == "full":
+        require(
+            t["quotas"] == {"CBIS-DDSM": 96, "CMMD": 72, "INbreast": 24}
+            and t["warmup_updates"] == 8
+            and t["batch_size"] == 8
+            and t["accumulation"] == 2
+            and t["eval_every"] == 16
+            and t["checkpoint_every"] == 8
+            and t["train_updates"] is None
+            and not t["batch_by_backbone"]
+            and not t["amp"],
+            "FULL requires 104/80/32 source updates with FP32 batch 8 x 2",
+        )
     require(type(t["checkpoint_every"]) is int and 1 <= t["checkpoint_every"] <= 8, "Source checkpoint interval must be 1 to 8")
     require(
-        all(isinstance(t[k], int) and t[k] > 0 for k in ("batch_size", "accumulation", "eval_every", "train_updates"))
+        all(type(t[k]) is int and t[k] > 0 for k in ("batch_size", "accumulation", "eval_every"))
+        and type(t["warmup_updates"]) is int
+        and t["warmup_updates"] >= 0
+        and all(type(q) is int and q > 0 for q in (t["quotas"].get(s, t["train_updates"]) for s in names))
         and t["workers"] >= 0
         and t["l2sp"] >= 0
         and 0 <= t["replay_fraction"] <= 1,
@@ -456,7 +475,10 @@ class Benchmark:
                         backbone=name,
                         source=source,
                         available=n,
+                        warmup_updates=t["warmup_updates"],
                         trainable_updates=updates,
+                        total_updates=t["warmup_updates"] + updates,
+                        transfer_checkpoint=t["transfer_checkpoint"],
                         effective_batch=batch,
                         warmup_passes=t["warmup_updates"] * batch / n,
                         trainable_passes=updates * batch / n,

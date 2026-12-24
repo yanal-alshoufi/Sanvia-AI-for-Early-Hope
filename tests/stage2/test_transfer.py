@@ -63,6 +63,16 @@ def test_nine_results_and_classifier_recovery(tmp_path, monkeypatch):
     assert [x["experiment"] for x in bench.plan()] == [f"EXP-{i:02d}" for i in range(1, 10)]
     out = bench.execute("run-all")
     assert len(list(out.glob("*/*/*/source/completed.json"))) == 6
+    for folder in out.glob("*/*/*/source"):
+        meta = load_json(folder / "source_adapted_backbone_metadata.json")
+        assert meta["selected_by"] == "stage_end"
+        key = "joint" if folder.parent.name == "multi-dataset" else "INbreast"
+        receipt = meta["transfer_stages"][key]
+        assert receipt == load_json(folder / key / "transfer.json")
+        last = torch.load(folder / key / receipt["file"], weights_only=False, map_location="cpu")
+        exported = torch.load(folder / "source_adapted_backbone.pt", weights_only=True, map_location="cpu")
+        assert set(exported) == {k.removeprefix("backbone.") for k in last["model"] if k.startswith("backbone.")}
+        assert all(torch.equal(t, last["model"]["backbone." + k]) for k, t in exported.items())
     rows = [load_json(p) for p in out.glob("*/*/*/target/target_summary.json")]
     assert len(rows) == 9 and all(r["seed"] == 42 for r in rows)
     assert len(list(bench.store.root.rglob("verified.json"))) == 12

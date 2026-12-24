@@ -22,6 +22,21 @@ The three references are conditional imports. The six adapted results are pendin
 4. PILOT is source-only. FULL requires its own approval, preflight, GPU, inspected storage budget and explicit start. Source defaults use FP32 following a non-finite gradient in the earlier mixed-precision attempt. Target settings follow the clean protocol. Optional fast input and compute probes start disabled. Recheck parity and speed before enabling them.
 5. Run FULL with the approved configuration and unchanged revision. The registry is saved as `experiment_registry.json`. Verified completed arms are reused. Source exports remain separate from the target models. Each new target saves its best complete classifier to `target/vindr_best_model.pt`, plus metadata, history, predictions and a checksummed completion record. Preserve the work directory through delivery.
 
+## Full source schedule
+
+The current FULL design replaces the equal 72-update allocation after feasibility checks and before the first full run. Both strategies draw exactly the same sample sequence within each source at seed 42. Each update has two microbatches of eight in FP32. The eight initial updates per source train its heads with a frozen encoder.
+
+| Source in sequential order | Frozen | Unfrozen | Total | Draws |
+|---|---:|---:|---:|---:|
+| CBIS-DDSM | 8 | 96 | 104 | 1,664 |
+| CMMD | 8 | 72 | 80 | 1,280 |
+| INbreast | 8 | 24 | 32 | 512 |
+| Per model and strategy | 24 | 192 | 216 | 3,456 |
+
+The allocation improves distinct training coverage at a fixed update count, at the cost of fewer passes over INbreast. Image counts can differ across budgets because sources have different numbers of projections. Coverage alone cannot establish convergence. Sequential starts with several tasks, then learns from breast-level pathology, then finishes with BI-RADS and density tasks closest to the target. The final source may have a disproportionate effect. Joint training shuffles homogeneous updates within the frozen and unfrozen phases. The strategies differ in optimizer resets, learning-rate progression and validation work. Both have 14 validation events and 27 optimizer checkpoint writes. Validation covers sources seen so far in sequential and all sources in joint.
+
+Each completed stage transfers the verified final state. Sequential uses steps 104, 80 and 32 at the three transitions. Joint uses step 216. A validation winner during the joint warm-up could still be the initial encoder. The external best checkpoint and its scores therefore serve only as diagnostics. Each stage records `best.json`, `best_validation.json`, `transfer.json` and `final_validation.json`. The forgetting matrix uses endpoint scores. Re-entry verifies the last optimizer boundary, its identity and tensor finiteness. Only the final encoder enters target initialization. The target best-epoch rule and complete classifier packaging are unchanged.
+
 ## Validation and selection
 
 The ranking score is the mean of BI-RADS and density macro F1 at the best validation epoch. Each backbone has two transfer contrasts against ImageNet and one sequential minus joint contrast. The 2,000 paired bootstrap draws resample whole studies, keeping both breasts together. The independent resampling RNG does not add training runs. Intervals are nominal 95% intervals and do not measure training variability. Single-run SD is unavailable. Interpret repeated validation comparisons as exploratory. The argmax BI-RADS 4 or 5 grouping measures radiological suspicion, without a pathology claim.
