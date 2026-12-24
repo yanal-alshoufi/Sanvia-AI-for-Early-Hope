@@ -1,3 +1,11 @@
+# Unified Colab workflow
+
+The [shared notebook](../notebooks/Sanvia_Stage2_Clean_Transfer.ipynb) now reads the archived Stage 1 comparison, separates source checks from approved pilot and full runs, and provides a download and recovery section for the Stage 3 handoff. Execution stays on training revision `9b3ed87`. No training settings, clinical data or existing results changed.
+
+Local checks validated notebook structure, a clean pinned Git fetch and reuse, the CPU ranking against the reviewed archive, prior and current source policy identities, and rejection of altered selection evidence. Simulated GPU and engine calls checked cancellation, source budgets, and the distinction between training and export. These checks do not establish Colab GPU execution or authorize FULL. The official test remains closed.
+
+---
+
 # FULL protocol revision after the T4 pilot
 
 The approved source allocation and transfer change is documented in the [clean transfer guide](clean_transfer.md#full-source-schedule). Historical pilot results remain separate. This implementation revises source training only. The clean VinDr split, target training, validation selection, seeds, experiment count and test lock are unchanged. A fresh execution identity prevents importing old source weights into this schedule.

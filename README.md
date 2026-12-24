@@ -1,6 +1,6 @@
-# SANVIA · Clean Stage 2
+# SANVIA · Unified research notebook
 
-**ConvNeXt-Tiny, Swin-V2-T and ResNet50 at seed 42.** Start with the [Colab notebook](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage2-clean-three-backbones/notebooks/Sanvia_Stage2_Clean_Transfer.ipynb) in CHECK mode. Read the [experiment registry and model recovery guide](docs/clean_transfer.md) and [project status](docs/PROJECT_STATUS.md). Training requires separate approval.
+**ConvNeXt-Tiny, Swin-V2-T and ResNet50 at seed 42.** Open the [unified Colab notebook](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage2-clean-three-backbones/notebooks/Sanvia_Stage2_Clean_Transfer.ipynb) in CHECK mode. The notebook reads the existing Stage 1 ranking, runs individual Stage 2 checks or approved training, and downloads the Stage 3 handoff. Keep executed copies private. Read the [experiment registry and model recovery guide](docs/clean_transfer.md) and [project status](docs/PROJECT_STATUS.md). Training requires separate approval.
 
 The earlier workflows below are retained for provenance. Their training instructions apply to their historical branches only.
 

@@ -83,3 +83,30 @@ def test_audit_summary_includes_all_vindr_development_matches(tmp_path):
     dev.write_text("difference_hash\n7\n")
     with pytest.raises(ValueError, match="Candidate digest missing"):
         exec(CELLS["run-6"], env)
+
+
+def test_unified_notebook_separates_training_and_export():
+    book = json.loads((ROOT / "notebooks/Sanvia_Stage2_Clean_Transfer.ipynb").read_text())
+    cells = {c["id"]: "".join(c["source"]) for c in book["cells"]}
+    assert book["metadata"]["colab"]["private_outputs"] is True
+    env = {}
+    exec(cells["settings"], env)
+    assert env["MODE"] == "CHECK" and not env["START_TRAINING"] and not env["PRIVATE_BACKUP"]
+    for mode in ("CHECK", "METADATA", "STORAGE", "AUDIT", "EXPORT"):
+        env["validate_mode"](mode, False, False)
+        with pytest.raises(RuntimeError):
+            env["validate_mode"](mode, True, False)
+    for mode in ("FULL", "PILOT"):
+        with pytest.raises(RuntimeError):
+            env["validate_mode"](mode, False, False)
+    for key in ("pilot", "full", "recover", "download"):
+        exec(cells[key], env)
+    assert env["completed"] is None
+    calls = []
+    engine = SimpleNamespace(mode="full", execute=lambda action, **kwargs: calls.append(action))
+    env.update(MODE="EXPORT", RECOVERED=None, prepare_run=lambda *args: engine)
+    exec(cells["recover"], env)
+    assert env["completed"] is engine and calls == ["export"]
+    with pytest.raises(RuntimeError, match="Action mismatch"):
+        env["finish"](engine, "run-all")
+    assert calls == ["export"]
