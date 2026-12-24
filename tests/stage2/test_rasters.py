@@ -509,3 +509,116 @@ def test_inbreast_ml_requires_release_and_independent_view_agreement(releases, p
         assert adapter.stats["ml_resolutions"] == 2
         assert rows[0]["view"] == rows[3]["view"] == "MLO"
         assert rows[0]["side"] == "L" and rows[0]["crosswalk"]["academic_laterality"] == "R"
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"source_verification": "skip"},
+        {"mode": "full"},
+        {"mode": "audit"},
+        {"reviewed_source_sha256": None},
+        {"verified_source_audit": None},
+        {"verified_source_code": None},
+        {"scope_audit": "another"},
+        {"training_scope": None},
+        {"source_review_id": None},
+    ],
+)
+def test_on_access_requires_pinned_scope(invalid):
+    cfg = dict(
+        source_verification="on_access",
+        mode="pilot",
+        clean_archive="archive",
+        accepted_target="reviewed",
+        accepted_audit="current",
+        scope_audit="current",
+        training_scope="pilot",
+        source_review_id="sealed",
+        reviewed_source_sha256="pin",
+        verified_source_code="previous",
+        verified_source_audit="verified",
+    )
+    configuration(ROOT, cfg)
+    configuration(ROOT, dict(cfg, mode="full", training_scope="full"))
+    with pytest.raises(ValueError, match="source verification|On-access"):
+        configuration(ROOT, dict(cfg, **invalid))
+
+
+@pytest.mark.parametrize("conflicted", ["distinct_ids"], indirect=True)
+def test_pinned_pilot_reads_only_used_images_and_forces_recheck_on_change(releases, tmp_path, conflicted, monkeypatch):
+    from sanvia.stage2 import pipeline
+    from sanvia.stage2.preprocessing import SourceIntegrityError
+    from sanvia.utils.config import config_hash
+
+    releases.update(conflicted)
+    releases["accepted_target"] = pipeline.Benchmark(ROOT, releases, "cpu").target.review["target_id"]
+    original = pipeline.Benchmark(ROOT, releases, "cpu")
+    original.execute("audit")
+    # Match the release to a simulated historical record. Exercise real manifests and live annotations.
+    monkeypatch.setattr(pipeline, "check_archive", lambda *args: {"reference": True})
+    monkeypatch.setattr(pipeline, "reviewed_directory", lambda *args: original.audit_dir)
+    monkeypatch.setattr(pipeline, "load_votes", lambda cfg: {})
+    base = dict(
+        releases,
+        mode="pilot",
+        clean_archive=str(tmp_path / "archive"),
+        source_review_id="sealed",
+        reviewed_source_sha256="pin",
+        training_scope="pilot",
+        verified_source_code="previous",
+    )
+    current = pipeline.Benchmark(ROOT, base, "cpu")
+    review = config_hash(dict(policy=current.policy_key, prior=original.audit_id, record="pin"), 64)
+    cfg = dict(base, source_verification="on_access", accepted_audit=review, scope_audit=review, verified_source_audit="wrong")
+    first = pipeline.Benchmark(ROOT, cfg, "cpu")
+    with pytest.raises(SourceIntegrityError, match="policy or review changed"):
+        first.execute("prepare")
+    cfg["verified_source_audit"] = config_hash(dict(policy=first.verified_policy_key, prior=original.audit_id, record="pin"), 64)
+    bench = pipeline.Benchmark(ROOT, cfg, "cpu")
+    with monkeypatch.context() as mp:
+        mp.setattr(pipeline.Raster, "discover", lambda *args: pytest.fail("Unexpected recursive listing"))
+        mp.setattr(pipeline, "verify_source", lambda *args: pytest.fail("Unexpected inventory read"))
+        bench.execute("prepare")
+        assert bench.data == original.data and bench.audit_id == review
+        assert load_json(bench.out / "reproducibility_report.json")["source_verification"] == "on_access"
+        ann = tmp_path / "CBIS-DDSM/csv/meta.csv"
+        saved = ann.read_bytes()
+        ann.write_bytes(saved + b"\n")
+        with pytest.raises(SourceIntegrityError, match="annotations changed"):
+            bench.execute("prepare")
+        ann.write_bytes(saved)
+    marker = bench.out / "source_recheck.json"
+    assert load_json(marker)["required"]
+    calls = []
+    verify = pipeline.verify_source
+
+    def counted(name, *args):
+        calls.append(name)
+        verify(name, *args)
+
+    monkeypatch.setattr(pipeline, "verify_source", counted)
+    bench.execute("prepare")
+    assert calls == cfg["enabled_sources"] and not load_json(marker)["required"]
+    calls.clear()
+    pre = dict(interpolation="bilinear", antialias=True, pad_value=0, imagenet_mean=[0.5] * 3, imagenet_std=[0.5] * 3)
+    ds = SourceDataset(bench.data["CMMD"], tmp_path / "CMMD", "train", 32, pre, {"enabled": False}, tmp_path / "cache")
+    view = next(v for v in ds.rows[0]["views"] if v)
+    path = ds.root / ds.index[view]["image_path"]
+    original_bytes = path.read_bytes()
+    expected = ds[0]["images"]
+    path.write_bytes(original_bytes + b"changed")
+    with pytest.raises(SourceIntegrityError, match="Source changed"), bench._source_guard():
+        ds[0]
+    assert load_json(marker)["required"]
+    retry = pipeline.Benchmark(ROOT, cfg, "cpu")
+    with pytest.raises(SourceIntegrityError, match="Source image changed"):
+        retry.execute("prepare")
+    assert load_json(marker)["required"]
+    path.write_bytes(original_bytes)
+    calls.clear()
+    retry.execute("prepare")
+    assert calls == cfg["enabled_sources"] and torch.equal(ds[0]["images"], expected)
+    calls.clear()
+    pipeline.Benchmark(ROOT, cfg, "cpu").execute("prepare")
+    assert calls == []

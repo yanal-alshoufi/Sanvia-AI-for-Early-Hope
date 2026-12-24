@@ -6,6 +6,7 @@ import gc
 import logging
 import platform
 import shutil
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from sanvia.stage2.archived_audit import reviewed_directory
 from sanvia.stage2.audit import audit_sources
 from sanvia.stage2.comparison import compare, handoff
 from sanvia.stage2.portable import handoff_classifiers, verify_target
-from sanvia.stage2.preprocessing import pixels, preprocess
+from sanvia.stage2.preprocessing import SourceIntegrityError, pixels, preprocess
 from sanvia.stage2.publication import CompletedStore
 from sanvia.stage2.raster import Raster
 from sanvia.stage2.references import ARMS, BACKBONES, check_archive, clean_snapshot, reference_row, validate_predictions
@@ -49,6 +50,23 @@ def configuration(repo: Path, overrides: dict | None = None) -> dict:
     cfg = deep_update(base, overrides or {})
     cfg["mode"] = cfg["mode"].lower()
     check_workers(cfg["source_workers"])
+    verification = cfg.get("source_verification", "full")
+    require(verification in ("full", "on_access"), "Unknown source verification mode")
+    if verification == "on_access":
+        require(
+            cfg["mode"] in ("pilot", "full")
+            and cfg["mode"] == cfg["training_scope"]
+            and cfg["accepted_audit"]
+            and cfg["scope_audit"] == cfg["accepted_audit"]
+            and cfg.get("reviewed_source_sha256")
+            and cfg.get("source_review_id")
+            and cfg.get("verified_source_code")
+            and cfg.get("verified_source_audit")
+            and cfg["clean_archive"]
+            and cfg["accepted_target"]
+            and not cfg["preview_images"],
+            "On-access verification requires a pinned, fully audited source release and matching training scope",
+        )
     require(cfg["mode"] != "smoke" or cfg.get("synthetic"), "Use smoke-test for synthetic smoke mode")
     require(cfg["seeds"] == [42] and type(cfg["seeds"][0]) is int, "Training seed must be 42")
     require(cfg["backbones"] == list(BACKBONES) and not cfg["pair_override"], "Fixed three-backbone design required")
@@ -242,6 +260,10 @@ class Benchmark:
         )
         self.audit_dir = self.out / "audit" if cfg.get("synthetic") else output / "audits" / config_hash(policy, 24)
         self.policy_key = config_hash(policy, 64)
+        self.source_verification = cfg.get("source_verification", "full")
+        if self.source_verification == "on_access":
+            # Only the implementation revision may differ from the completed full inventory check.
+            self.verified_policy_key = config_hash(dict(policy, code=cfg["verified_source_code"]), 64)
         if cfg.get("reviewed_source_sha256"):
             require(
                 self.references and not cfg.get("preview_images"), "Read-only replay requires the clean target without previews"
@@ -264,6 +286,7 @@ class Benchmark:
             else None,
             target_directory=self.target.directory if self.target else None,
             verified_stage1=self.verified_stage1,
+            source_verification=self.source_verification,
             audit_directory=self.audit_dir,
             audit_id=self.audit_id,
             target_configuration=self.snapshot.config,
@@ -284,6 +307,23 @@ class Benchmark:
             },
             official_test_used=False,
         )
+
+    @contextmanager
+    def _source_guard(self):
+        """Keep a failed integrity check blocking local resume until a full recheck passes."""
+        if self.source_verification != "on_access":
+            yield
+            return
+        marker = self.out / "source_recheck.json"
+        self.force_inventory = marker.exists() and load_json(marker)["required"]
+        if self.force_inventory:
+            self.data = self.audit_id = None
+            SCAN_LOG.warning("Previous source mismatch. Rechecking the complete inventory before resume.")
+        try:
+            yield
+        except SourceIntegrityError:
+            save_json(dict(required=True), marker)
+            raise
 
     def _prepare(self):
         load_votes(self.cfg)  # Recheck the pinned private artifact on accepted replay as well.
@@ -312,6 +352,17 @@ class Benchmark:
             )
         if marker.exists():
             accepted = load_json(marker)
+            if self.source_verification == "on_access":
+                prior = config_hash(dict(directory=self.audit_dir.name, manifest=accepted), 64)
+                record = self.cfg["reviewed_source_sha256"]
+                require(
+                    self.cfg["verified_source_audit"]
+                    == config_hash(dict(policy=self.verified_policy_key, prior=prior, record=record), 64)
+                    and self.cfg["accepted_audit"] == config_hash(dict(policy=self.policy_key, prior=prior, record=record), 64),
+                    "Source policy or review changed. Run a full source audit before training.",
+                )
+                if not self.force_inventory:
+                    SCAN_LOG.info("Pinned source manifests | no live inventory scan | SHA-256 at image use")
             data = {}
             for index, s in enumerate(self.cfg["enabled_sources"], 1):
                 SCAN_LOG.info("[%d/%d] %s | verifying saved audit", index, len(self.cfg["enabled_sources"]), s)
@@ -332,6 +383,10 @@ class Benchmark:
                     record["annotation_hashes"] == [sha256_file(adapter.annotation_path(e)) for e in adapter.annotations],
                     "Source annotations changed. Configure a new source version and audit.",
                 )
+                if self.source_verification == "on_access" and not self.force_inventory:
+                    require(isinstance(adapter, Raster) and adapter.directory.is_dir(), f"{s} reviewed image folder unavailable")
+                    data[s] = record
+                    continue
                 if isinstance(adapter, Raster):
                     adapter.source_name, adapter.workers = s, self.cfg["source_workers"]
                     adapter.discover()
@@ -353,7 +408,9 @@ class Benchmark:
                 reviewed_groups=self.target.reviewed_groups(self.cfg["accepted_target"]) if self.target else None,
             )
             save_json({s: d["fingerprint"] for s, d in self.data.items()}, marker)
-        SCAN_LOG.info("Source checks passed | writing review and previews")
+        if self.source_verification == "on_access" and self.force_inventory:
+            save_json(dict(required=False, full_recheck_passed=True), self.out / "source_recheck.json")
+        SCAN_LOG.info("Source checks passed | verification=%s", self.source_verification)
         self.audit_id = config_hash(dict(directory=self.audit_dir.name, manifest=load_json(marker)), 64)
         if self.cfg.get("reviewed_source_sha256"):
             self.audit_id = config_hash(
@@ -591,7 +648,7 @@ class Benchmark:
         return rows
 
     def execute(self, action: str, resume=True, *, recovered=None):
-        with self.lock:
+        with self.lock, self._source_guard():
             if self.references:
                 self.target.verify(self.cfg["accepted_target"])
                 self.references = check_archive(self.target, self.snapshot, self.archive, self.cfg["selection_sha256"])
@@ -623,7 +680,14 @@ class Benchmark:
                         self.cfg.get("accepted_audit") and (self.audit_dir / "accepted.json").is_file(),
                         "Run AUDIT first and set accepted_audit to the reviewed audit_id from review.json",
                     )
-            self._prepare()
+            try:
+                self._prepare()
+            except (ValueError, OSError) as exc:
+                if self.source_verification == "on_access":
+                    raise SourceIntegrityError(
+                        f"Source verification failed. Restore the reviewed release before retrying. {exc}"
+                    ) from exc
+                raise
             if action in {"audit", "prepare"}:
                 return self.audit_dir
             if self.mode in {"pilot", "full"}:

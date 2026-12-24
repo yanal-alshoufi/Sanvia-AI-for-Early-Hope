@@ -1,3 +1,11 @@
+# Source pilot and verification on access
+
+The Colab log for revision `125125c` records six successful source runs, 54 optimizer updates and six verified encoder exports on a Tesla T4. All six tracking checks passed. No target fine-tuning or official test ran. These are feasibility results only. The full source byte scan passed in both AUDIT and PILOT. The optimization below was implemented after those measurements.
+
+[Verification on access](stage2_storage.md#verification-on-access) preserves the sealed evidence and image checks at use. Local regression tests cover rejected scopes, policy changes, changed annotations, changed images with an existing cache, and mandatory complete rechecks on local retry. No new training is required to retain the pilot results. FULL remains unapproved.
+
+---
+
 # Performance and recovery update after a014da0
 
 Colab matched the three references and all nine planned experiment positions. Source metadata and file lists matched. See [storage and performance](stage2_storage.md) for the measured CPU sizes, cadence, permissions and remaining runtime checks.

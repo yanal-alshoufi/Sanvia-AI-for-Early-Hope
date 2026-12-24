@@ -19,6 +19,10 @@ from sanvia.utils.config import config_hash
 from sanvia.utils.io import sha256_file, sha256_text
 
 
+class SourceIntegrityError(ValueError):
+    """A live source differs from the reviewed release."""
+
+
 def pixels(path: Path, content: bytes | None = None) -> tuple[np.ndarray, dict]:
     """Decode a single grayscale projection and exclude stored padding from the DICOM range."""
     dicom = path.suffix.lower() in {".dcm", ".dicom", ""}
@@ -103,7 +107,8 @@ def preprocess(path: Path, digest: str, size: int, config: dict, cache: Path | N
         import hashlib
 
         content = path.read_bytes()
-        require(hashlib.sha256(content).hexdigest() == digest, f"Source changed after audit: {path}")
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise SourceIntegrityError(f"Source changed after audit: {path}")
         x, _ = pixels(path, content)
         return letterbox(torch.from_numpy(x)[None], size, config["interpolation"], config["antialias"], config["pad_value"])[0]
 
@@ -113,7 +118,8 @@ def preprocess(path: Path, digest: str, size: int, config: dict, cache: Path | N
     target = cache / (key + ".npz")
     if target.exists():
         if not audited:
-            require(sha256_file(path) == digest, f"Source changed after audit: {path}")
+            if sha256_file(path) != digest:
+                raise SourceIntegrityError(f"Source changed after audit: {path}")
         with np.load(target, allow_pickle=False) as data:
             array = data["image"]
             require(

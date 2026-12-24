@@ -2,9 +2,9 @@
 
 ## Current evidence
 
-The Colab CHECK run on revision `a014da0` matched the archived CUDA package builds and all three validation references. The CPU check verified 19 audit files, 13 annotation and correspondence files and three discovery lists. These counts describe reviewed files and file names. Image bytes require verification on the training runtime. The private Colab evidence and scope decisions stay outside Git.
+The Colab CHECK run on revision `a014da0` matched the archived CUDA package builds and all three validation references. The CPU check verified 19 audit files, 13 annotation and correspondence files and three discovery lists. These counts describe reviewed files and file names. The subsequent T4 audit on 125125c matched the bytes of all 8,715 source files. The pilot repeated that check. The private Colab evidence and scope decisions stay outside Git.
 
-The previous pilot had two different backbone slots and a different execution identity. Its ResNet50 run is useful as feasibility evidence only. The new source-only pilot must cover all six arms with the same current code and audit. A previous one-investigator exception applies to the specified mapping only. No holds or tasks change.
+The previous pilot had two different backbone slots and a different execution identity. Its ResNet50 run is useful as feasibility evidence only. The source-only pilot on 125125c covered all six current arms using one revision and one reviewed release. A previous one-investigator exception applies to the specified mapping only. No holds or tasks change.
 
 ## Cost controls
 
@@ -34,4 +34,13 @@ When explicitly approved for FULL, set `PRIVATE_BACKUP` before constructing the 
 
 ## Source review
 
-The new notebook reads the prior pilot record through its separate private digest, checks the pinned files, effective tasks, source settings, split and target identity, and reuses the immutable evidence directory. The normal live inventory checks still run. A fresh audit ID binds this replay to the current source code and policy. CHECK does not read the source inventory. AUDIT grants no training permission. For PILOT and FULL, use separate approved scopes. A changed mapping, task, fingerprint or source version requires review before proceeding.
+The new notebook reads the prior pilot record through its separate private digest, checks the pinned files, effective tasks, source settings, split and target identity, and reuses the immutable evidence directory. Full live inventory checks remain the default. A fresh audit ID binds this replay to the current source code and policy. CHECK does not read the source inventory. AUDIT grants no training permission. For PILOT and FULL, use separate approved scopes. A changed mapping, task, fingerprint or source version requires review before proceeding.
+
+
+### Verification on access
+
+For an unchanged release that already passed a complete live scan, the private training configuration can select `source_verification: on_access`. Set `verified_source_code` and `verified_source_audit` from the previous full inventory verification report. The current release must reconstruct that identity against the same sealed review, code-independent source settings, registry, split, target and source record. Use the current implementation's separate `accepted_audit` and `scope_audit` with the approved `training_scope`. These records document a completed check and a separate decision. Changing mode requires independent authorization.
+
+Preparation checks the reviewed archive, task definitions, manifest fingerprints, annotations, correspondence and source image roots. It skips recursive image enumeration and the upfront read of every image. The loader verifies each source image against its pinned SHA-256 before decoding or first use of its local cache. An unchanged file signature in the same dataset instance permits reuse of the checksummed preprocessing cache. New files and changes to unused files can remain undetected. Keep the source release read-only.
+
+Missing or changed inputs stop execution. After a source mismatch during preparation or loading, the same run records a local recheck requirement. Restore the reviewed inputs before resuming. The next attempt with the same local run root repeats discovery and all byte checks. A lost runtime also loses the local marker. If a conflict was observed, perform a complete check even after a reset. A changed release requires a new full audit and review. AUDIT always uses full verification. The optimization does not change weights, splits, training updates or selection criteria.

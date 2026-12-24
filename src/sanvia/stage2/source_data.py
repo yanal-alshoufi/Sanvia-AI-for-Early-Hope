@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from sanvia.data.dataset import PairedAugmenter
 from sanvia.data.preprocessing import imagenet_normalize, replicate_channels
-from sanvia.stage2.preprocessing import preprocess
+from sanvia.stage2.preprocessing import SourceIntegrityError, preprocess
 from sanvia.stage2.stage1_artifacts import local_path, require
 from sanvia.training.losses import compute_class_weights
 from sanvia.utils.seed import make_generator
@@ -42,10 +42,13 @@ class SourceDataset(Dataset):
         for i in positions:
             info = self.index[row["views"][i]]
             path = local_path(self.root, info["image_path"])
-            stat = path.stat()
-            signature = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-            verified = self.verified_files.get(path) == signature
-            tensors.append(preprocess(path, info["sha256"], self.size, self.pre, self.cache, audited=verified))
+            try:
+                stat = path.stat()
+                signature = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                verified = self.verified_files.get(path) == signature
+                tensors.append(preprocess(path, info["sha256"], self.size, self.pre, self.cache, audited=verified))
+            except FileNotFoundError as exc:
+                raise SourceIntegrityError("Missing reviewed source image or cache file. Check the source mount.") from exc
             self.verified_files[path] = signature
         if self.aug:
             state = random.getstate()
