@@ -1,3 +1,9 @@
+# Current Stage 2 entry point
+
+Use the [clean three-backbone protocol](clean_transfer.md) on this branch. The two-backbone design, fresh baseline training and initialization-only export below document the historical experiment. Keep the existing source and V2 audit procedures for reference.
+
+---
+
 # Supervised cross-dataset transfer for SANVIA
 
 Stage 2 asks whether supervision from external mammography collections improves two backbones on the held-out VinDr **validation** studies. Each selected backbone gets three target initializations for each seed. All three arms use one derived clean VinDr split and its train-only fits with the Stage 1 architecture and training settings.

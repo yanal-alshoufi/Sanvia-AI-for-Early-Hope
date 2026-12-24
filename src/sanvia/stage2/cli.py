@@ -10,6 +10,7 @@ from pathlib import Path
 import yaml
 
 ACTIONS = (
+    "check-baselines",
     "review-target",
     "audit",
     "prepare",
@@ -29,6 +30,7 @@ ACTIONS = (
 def smoke_config(output: Path) -> dict:
     return dict(
         mode="smoke",
+        selection=dict(bootstrap_iterations=0),
         name="synthetic",
         synthetic=True,
         pretrained=False,
@@ -55,6 +57,7 @@ def main(argv=None):
     parser.add_argument(
         "--no-resume", action="store_true", help="Reject partial runs. Completed artifacts are verified and reused."
     )
+    parser.add_argument("--recovered", type=Path, help="Private root with <backbone>/42/best.pt")
     parser.add_argument("--device", choices=["cpu", "cuda"])
     args = parser.parse_args(argv)
     overrides = yaml.safe_load(args.config.read_text()) if args.config else {}
@@ -81,7 +84,7 @@ def main(argv=None):
             print(json.dumps(bench.plan(), indent=2))
         else:
             print("Private audit directory", bench.audit_dir, flush=True)
-            print(bench.execute(action, not args.no_resume))
+            print(bench.execute(action, not args.no_resume, recovered=args.recovered))
             if action in {"audit", "prepare"}:
                 print("Review", bench.out / "review.json", "before accepting audit", bench.audit_id)
     except ValueError as exc:

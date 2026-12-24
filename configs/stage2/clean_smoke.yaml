@@ -1,0 +1,3 @@
+clean_smoke: true
+selection:
+  bootstrap_iterations: 2000

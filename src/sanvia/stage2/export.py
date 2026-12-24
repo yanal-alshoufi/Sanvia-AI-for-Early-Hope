@@ -55,3 +55,17 @@ def verify_initialization(backbone, identity, folder):
     else:
         save_json(record, path)
     return record
+
+
+def verify_head_initialization(model, folder):
+    digest = hashlib.sha256()
+    for name, tensor in sorted(model.state_dict().items()):
+        if not name.startswith("backbone."):
+            digest.update(name.encode())
+            digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    record = dict(target_heads_sha256=digest.hexdigest())
+    path = folder / "head_initialization.json"
+    if path.exists():
+        require(load_json(path) == record, "Target head initialization differs across arms")
+    else:
+        save_json(record, path)

@@ -1,3 +1,11 @@
+# SANVIA · Clean Stage 2
+
+**ConvNeXt-Tiny, Swin-V2-T and ResNet50 at seed 42.** Start with the [Colab notebook](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage2-clean-three-backbones/notebooks/Sanvia_Stage2_Clean_Transfer.ipynb) in CHECK mode. Read the [experiment registry and model recovery guide](docs/clean_transfer.md) and [project status](docs/PROJECT_STATUS.md). Training requires separate approval.
+
+The earlier workflows below are retained for provenance. Their training instructions apply to their historical branches only.
+
+---
+
 # SANVIA · Clean Stage 1 comparison
 
 This branch compares eight ImageNet backbones on the reviewed VinDr split, with three seeds per model and a variable-size shortlist. [Open Colab](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage1-clean-expanded/notebooks/Sanvia_Stage1_Clean_Expanded.ipynb) or read the [protocol and verification ledger](docs/clean_stage1.md).

@@ -19,8 +19,10 @@ from sanvia.models.backbone_factory import get_backbone_spec, weights_metadata
 from sanvia.stage2.adapters import ADAPTERS, adapter_for
 from sanvia.stage2.audit import audit_sources
 from sanvia.stage2.comparison import compare, handoff
+from sanvia.stage2.portable import handoff_classifiers, verify_target
 from sanvia.stage2.preprocessing import pixels, preprocess
 from sanvia.stage2.raster import Raster
+from sanvia.stage2.references import ARMS, BACKBONES, check_archive, clean_snapshot, reference_row, validate_predictions
 from sanvia.stage2.source_pairs import load_votes
 from sanvia.stage2.source_scan import LOG as SCAN_LOG
 from sanvia.stage2.source_scan import check_workers, verify_source
@@ -46,9 +48,18 @@ def configuration(repo: Path, overrides: dict | None = None) -> dict:
     cfg["mode"] = cfg["mode"].lower()
     check_workers(cfg["source_workers"])
     require(cfg["mode"] != "smoke" or cfg.get("synthetic"), "Use smoke-test for synthetic smoke mode")
+    require(cfg["seeds"] == [42] and type(cfg["seeds"][0]) is int, "Training seed must be 42")
+    require(cfg["backbones"] == list(BACKBONES) and not cfg["pair_override"], "Fixed three-backbone design required")
+    if cfg["mode"] in {"full", "pilot"} or cfg.get("clean_archive"):
+        require(
+            cfg["strategies"] == list(ARMS[1:])
+            and cfg["enabled_sources"] == list(PRIMARY)
+            and not cfg["reduced_sources"]
+            and cfg["selection"]["bootstrap_iterations"] >= 2000,
+            "Invalid clean transfer matrix or bootstrap budget",
+        )
     if cfg["mode"] == "pilot":
         cfg["source_training"].update(warmup_updates=1, train_updates=2, quotas={}, eval_every=3)
-        cfg["seeds"] = cfg["seeds"][:1]
     require(
         cfg["mode"] in {"audit", "smoke", "pilot", "full"} and (cfg["mode"] == "smoke" or cfg["pretrained"] is True),
         "Real experiments require ImageNet initialization",
@@ -117,7 +128,17 @@ class Benchmark:
         self.target = None
         if not cfg.get("synthetic"):
             check_output(cfg)
-        self.base = output / self.mode
+        self.references = {}
+        self.inputs = None
+        self.compute = {}
+        self.archive = Path(cfg["clean_archive"]).resolve() if cfg.get("clean_archive") else None
+        work = Path(cfg["work_root"]).resolve() if cfg.get("work_root") else output
+        if not cfg.get("synthetic"):
+            check_output(dict(cfg, output=str(work)))
+            if self.archive:
+                for root in [output, work, *([Path(cfg["cache"]).resolve()] if cfg.get("cache") else [])]:
+                    require(not root.is_relative_to(self.archive), "Output inside archived results")
+        self.base = work / self.mode
         self.base.mkdir(parents=True, exist_ok=True)
         self.lock = FileLock(output / ".stage2-writer.lock", timeout=0)
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() and not cfg.get("synthetic") else "cpu"))
@@ -137,6 +158,10 @@ class Benchmark:
         else:
             self.target = review_target(self.repo, cfg, self.code, self.git["commit"])
             self.snapshot = self.target.snapshot
+            if self.archive:
+                require(cfg["accepted_target"] and "scan_id" in self.target.review, "Accepted V2 label review is required")
+                self.snapshot = clean_snapshot(self.target)
+                self.references = check_archive(self.target, self.snapshot, self.archive, cfg["selection_sha256"])
             self.verified_stage1 = self.target.historical
             self.development = self.target.development
         self.registry = yaml.safe_load((self.repo / "configs/stage2/tasks.yaml").read_text())
@@ -167,6 +192,7 @@ class Benchmark:
             dict(
                 config=cfg,
                 registry=self.registry,
+                helpers={p.name: sha256_file(p) for p in (self.repo / "scripts").glob("clean_stage1_*.py")},
                 code=self.code,
                 stage1=self.snapshot.report,
                 version=self.environment,
@@ -357,6 +383,8 @@ class Benchmark:
     def plan(self):
         return [
             dict(
+                experiment=f"EXP-{self.snapshot.selected.index(b) * 3 + ARMS.index(s) + 1:02d}",
+                target_action="import" if s == "imagenet" and self.references else "fit",
                 backbone=b,
                 seed=k,
                 strategy=s,
@@ -379,6 +407,7 @@ class Benchmark:
         spec = get_backbone_spec(self.snapshot.config, b)
         return dict(
             benchmark=self.key,
+            imagenet=self.references[b]["identity"]["initialization"] if self.references else None,
             mode=self.mode,
             backbone=b,
             seed=seed,
@@ -400,6 +429,10 @@ class Benchmark:
             spec = get_backbone_spec(self.snapshot.config, name)
             out = self.out / name / str(seed) / arm
             identity = self.identity(name, seed, arm)
+            if arm == "imagenet" and self.references:
+                if not action.startswith("train-"):
+                    rows.append(reference_row(self.archive, self.references[name], self.snapshot, identity))
+                continue
             src = out / "source/source_adapted_backbone.pt"
             do_source = arm != "imagenet" and action in ("run-all", "train-" + arm)
             if do_source:
@@ -432,6 +465,8 @@ class Benchmark:
             probe = action == "linear-probe"
             folder = out / ("linear_probe" if probe else "target")
             summary = folder / "target_summary.json"
+            if (folder / "target_complete.json").exists():
+                require(summary.is_file(), "Missing summary for a committed target")
             if action in {"run-all", "finetune-vindr", "linear-probe"} and not summary.exists():
                 if arm != "imagenet":
                     completion = load_json(src.parent / "completed.json")
@@ -439,6 +474,26 @@ class Benchmark:
                         completion["identity"] == identity and completion["backbone_sha256"] == sha256_file(src),
                         "Source initialization identity mismatch",
                     )
+                options = {}
+                if self.references and self.cfg.get("fast_input"):
+                    from sanvia.stage2.acceleration import TransferInputs
+
+                    require(self.cfg["stage_images"], "Stage local PNGs before enabling input acceleration")
+                    if self.inputs is None:
+                        self.inputs = TransferInputs(self)
+                    if self.inputs.enabled:
+                        options["loader_factory"] = self.inputs.loaders
+                if self.references and self.cfg.get("fast_compute"):
+                    from sanvia.stage2.acceleration import helper
+
+                    compute = helper(self.repo, "compute")
+                    if name not in self.compute:
+                        self.compute[name] = compute.qualify(
+                            dict(self.snapshot.config, probe_seed=42), name, self.snapshot.data.age_enabled, self.device, self.out
+                        )
+                        save_json(self.compute, self.out / "compute_probe.json")
+                    if self.compute[name]["optimized"]:
+                        options["measured_trainer"] = compute.MeasuredTrainer
                 LOG.info("Controlled target training %s/%s/%s", name, seed, arm)
                 with tracked(self.out, folder, identity, self.cfg["mlflow"]) as tracker:
                     train_target(
@@ -453,8 +508,30 @@ class Benchmark:
                         self.device,
                         tracker,
                         probe_epochs=self.cfg["probe_epochs"] if probe else 0,
+                        **options,
                     )
+            marker = folder / "target_complete.json"
+            require(
+                marker.exists() and load_json(marker) == dict(summary_sha256=sha256_file(summary), identity=identity),
+                "Incomplete or changed target summary",
+            )
             result = load_json(summary)
+            require(
+                result["directory"] == str(folder.resolve())
+                and result["strategy"] == arm
+                and result["backbone"] == name
+                and result["seed"] == seed,
+                "Mismatched target row",
+            )
+            verify_target(result, folder)
+            if self.references:
+                require(
+                    result["initial"] == str(src.resolve())
+                    and load_json(src.parent / "completed.json")
+                    == dict(identity=identity, backbone_sha256=result["initial_sha256"]),
+                    "Wrong source lineage",
+                )
+                validate_predictions(self.snapshot.data, folder / "validation_predictions.csv", result["validation"])
             require(
                 result["identity"] == identity and sha256_file(Path(result["initial"])) == result["initial_sha256"],
                 "Completed target identity mismatch",
@@ -475,8 +552,29 @@ class Benchmark:
                 torch.cuda.empty_cache()
         return rows
 
-    def execute(self, action: str, resume=True):
+    def execute(self, action: str, resume=True, *, recovered=None):
         with self.lock:
+            if self.references:
+                self.target.verify(self.cfg["accepted_target"])
+                self.references = check_archive(self.target, self.snapshot, self.archive, self.cfg["selection_sha256"])
+                save_json(self.plan(), self.out / "experiment_registry.json")
+            if action == "check-baselines":
+                require(self.references, "Provide a pinned clean archive")
+                save_json(
+                    {
+                        name: dict(
+                            score=r["best_score"],
+                            device=r["device"],
+                            checkpoint="external recovery required",
+                            archive_protocol=r["protocol"],
+                            training_seed=42,
+                            official_test_used=False,
+                        )
+                        for name, r in self.references.items()
+                    },
+                    self.out / "baseline_check.json",
+                )
+                return self.out / "baseline_check.json"
             if action == "review-target":
                 require(self.mode == "audit" and self.target is not None, "Target review requires real AUDIT mode")
                 return self.target.directory
@@ -516,6 +614,11 @@ class Benchmark:
                 from sanvia.stage2.preflight import preflight
 
                 require(self.device.type == "cuda" and torch.cuda.is_available(), "Select a GPU runtime for PILOT or FULL")
+                require(
+                    self.references and self.cfg["training_scope"] == self.mode and self.cfg.get("scope_audit") == self.audit_id,
+                    "Missing clean references or separate mode-specific approval",
+                )
+                require(action != "linear-probe", "Linear probes are outside the approved matrix")
                 free = torch.cuda.mem_get_info(self.device)[0] / 2**30
                 require(
                     free >= self.cfg["minimum_gpu_free_gib"],
@@ -528,7 +631,30 @@ class Benchmark:
                         for arm in self.cfg["strategies"]:
                             self._experiments("train-" + arm, resume)
                         return self.out
-            rows = self._experiments(action, resume)
+            if self.mode in {"full", "pilot"}:
+                require(
+                    self.references and (self.mode == "full" or action.startswith("train-")),
+                    "Clean references required. PILOT is source-only",
+                )
+            if (
+                self.references
+                and self.snapshot.data is self.target.snapshot.data
+                and self.cfg.get("stage_images")
+                and action in {"run-all", "finetune-vindr", "export"}
+            ):
+                from sanvia.clean_stage1.protocol import cache_images
+
+                require(
+                    self.cfg.get("work_root") and not self.base.is_relative_to(Path(self.cfg["output"]).resolve()),
+                    "Use a separate local work root for the development cache",
+                )
+                self.snapshot.data = cache_images(self.target.snapshot.data, self.base / "development", reuse_verified=True)
+            try:
+                rows = self._experiments(action, resume)
+            finally:
+                if self.inputs is not None:
+                    self.inputs.cache.close()
+                    self.inputs = None
             if action in {"evaluate", "compare", "run-all", "export"}:
                 if set(self.cfg["strategies"]) != {"sequential", "multi-dataset"}:
                     require(action not in {"compare", "export"}, "A comparison requires both adaptation strategies")
@@ -538,6 +664,18 @@ class Benchmark:
                 )
                 if action == "export" or (action == "run-all" and self.mode == "full"):
                     dest = self.out / "stage3_handoff"
+                    if self.references:
+                        choices = handoff_classifiers(rows, result, self.snapshot, dest, self.device, recovered)
+                        from sanvia.stage2.portable import download_bundle
+
+                        path, digest = download_bundle(dest)
+                        print("Download package", path.name, "SHA-256", digest)
+                        missing = [name for name, c in choices.items() if c["status"] != "VERIFIED"]
+                        if missing:
+                            raise ValueError(
+                                f"Partial handoff. Recover matching best.pt for {missing}. Verified packages retained."
+                            )
+                        return self.out
                     handoff(rows, result, self.provenance(), dest)
                     if self.cfg["mlflow"]:
                         try:

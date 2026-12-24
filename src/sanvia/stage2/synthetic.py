@@ -105,6 +105,12 @@ def smoke_inputs(root: Path, repo: Path, cfg: dict):
     config["training"]["fusion"]["hidden_dim"] = 16
     config["data"]["augmentation"]["enabled"] = False
     names = ["MobileNetV3-Large", "DenseNet121"]
+    if cfg.get("clean_smoke"):
+        from sanvia.clean_stage1.protocol import expand
+
+        config = expand(config)
+        config["training"].update(batch_size=4, effective_batch_size=4)
+        names = cfg["backbones"]
     for b in config["backbones"]:
         b["input_size"] = 64
     rows = []

@@ -255,6 +255,8 @@ def train_source(
     registry = {s: d["tasks"] for s, d in data.items()}
     backbone = build_backbone(spec, pretrained=cfg["pretrained"])
     origin_record = verify_initialization(backbone, identity, out.parents[1]) if cfg["pretrained"] else None
+    if identity.get("imagenet"):
+        require(origin_record == identity["imagenet"], "Clean ImageNet tensor digest mismatch")
     model = SourceModel(backbone, registry).to(device)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()

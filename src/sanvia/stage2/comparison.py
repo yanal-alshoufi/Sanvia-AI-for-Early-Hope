@@ -18,7 +18,7 @@ ARMS = ("imagenet", "sequential", "multi-dataset")
 
 
 def predictions(row):
-    path = Path(row["directory"]) / "validation_predictions.csv"
+    path = Path(row["prediction_file"]) if row.get("archived") else Path(row["directory"]) / "validation_predictions.csv"
     require(sha256_file(path) == row["predictions_sha256"], "Validation predictions changed")
     return pd.read_csv(path, dtype={"study_id": str, "sample_id": str}).set_index("sample_id", verify_integrity=True).sort_index()
 
@@ -27,34 +27,53 @@ def paired_interval(a: pd.DataFrame, b: pd.DataFrame, iterations: int, seed: int
     """Percentile CI for paired mean-task F1 difference, resampling whole studies."""
     cols = ["study_id", *[f"{k}_{suffix}" for k in TASKS for suffix in ("true", "valid")]]
     require(a[cols].equals(b[cols]), "Paired predictions require identical sample identities, labels, masks and studies")
-    groups = list(a.groupby("study_id", sort=True).indices.values())
-
-    def score(frame, indices):
-        scores = []
-        for t, n in TASKS.items():
-            subset = frame.iloc[indices]
-            subset = subset[subset[f"{t}_valid"]]
-            truth = subset[f"{t}_true"].to_numpy(dtype=int)
-            pred = subset[f"{t}_pred"].to_numpy(dtype=int)
-            cm = np.bincount(n * truth + pred, minlength=n * n).reshape(n, n)
-            supported = cm.sum(1) > 0
-            if not supported.any():
-                return np.nan
-            scores.append((2 * np.diag(cm)[supported] / (cm.sum(0) + cm.sum(1))[supported]).mean())
-        return np.mean(scores)
-
+    require(a.index.is_unique and a.study_id.notna().all() and len(a) > 0, "Invalid study pairs")
+    groups, studies = pd.factorize(a.study_id, sort=True)
+    n = len(studies)
     rng = np.random.default_rng(seed)
-    deltas = []
-    for _ in range(iterations):
-        ix = np.concatenate([groups[i] for i in rng.integers(len(groups), size=len(groups))])
-        delta = score(a, ix) - score(b, ix)
-        if np.isfinite(delta):
-            deltas.append(delta)
+    weights = rng.multinomial(n, np.full(n, 1 / n), size=iterations).astype(float)
+
+    def score(frame):
+        tasks = []
+        for t, width in TASKS.items():
+            valid = frame[t + "_valid"].to_numpy(dtype=bool)
+            bins = np.arange(width)
+            y = frame[t + "_true"].to_numpy()[valid, None] == bins
+            p = frame[t + "_pred"].to_numpy()[valid, None] == bins
+            stats = np.zeros((n, 3 * width))
+            np.add.at(stats, groups[valid], np.hstack([y & p, y, p]))
+            tp, support, guesses = np.split(weights @ stats, 3, axis=1)
+            count = (support > 0).sum(1)
+            f1 = 2 * tp / np.maximum(support + guesses, 1)
+            tasks.append(np.where(count > 0, f1.sum(1) / np.maximum(count, 1), np.nan))
+        return np.mean(tasks, axis=0)
+
+    diffs = score(a) - score(b)
+    deltas = diffs[np.isfinite(diffs)].tolist()
     return dict(
         iterations=iterations,
         valid=len(deltas),
-        seed=seed,
+        bootstrap_seed=seed,
         interval=np.quantile(deltas, [0.025, 0.975]).tolist() if deltas else None,
+    )
+
+
+def suspicion(frame):
+    """Report high radiological suspicion using the original five-way argmax."""
+    data = frame.loc[frame.birads_valid]
+    y, p = data.birads_true.to_numpy(), data.birads_pred.to_numpy()
+    high, flag = y >= 3, p >= 3
+
+    def rate(mask, correct):
+        return float(correct[mask].mean()) if mask.any() else None
+
+    return dict(
+        recall4=rate(y == 3, p == 3),
+        recall5=rate(y == 4, p == 4),
+        sensitivity=rate(high, flag),
+        specificity=rate(~high, ~flag),
+        high_to_low=int((high & ~flag).sum()),
+        false_positive=int((~high & flag).sum()),
     )
 
 
@@ -69,6 +88,7 @@ def compare(rows: list[dict], pair: list[str], seeds: list[int], cfg: dict, out:
         len({(r["identity"]["target_split"], r["identity"]["target_manifest"], r["identity"]["target_id"]) for r in rows}) == 1,
         "Mixed target snapshots in comparison",
     )
+    contrasts = []
     records = []
     per_class = []
     intervals = {}
@@ -85,6 +105,10 @@ def compare(rows: list[dict], pair: list[str], seeds: list[int], cfg: dict, out:
             seed=seed,
             strategy=arm,
             score=v["selection_score"],
+            negative_transfer=bool(delta < 0) if arm != "imagenet" else None,
+            device=r.get("device"),
+            archived=r.get("archived", False),
+            **suspicion(a),
             delta=delta,
             relative_gain=delta / base["selection_score"] if base["selection_score"] else None,
             gap=r["train_val_f1_gap"],
@@ -113,13 +137,30 @@ def compare(rows: list[dict], pair: list[str], seeds: list[int], cfg: dict, out:
                         )
                     )
         records.append(row)
+        if arm != "imagenet":
+            contrasts.append(dict(backbone=name, seed=seed, left=arm, right="imagenet", delta=delta, **ci))
+        if arm == "sequential":
+            other = index[name, seed, "multi-dataset"]
+            direct = paired_interval(a, predictions(other), cfg["bootstrap_iterations"], cfg["bootstrap_seed"])
+            intervals[f"{name}/{seed}/sequential_minus_joint"] = direct
+            contrasts.append(
+                dict(
+                    backbone=name,
+                    seed=seed,
+                    left=arm,
+                    right="multi-dataset",
+                    delta=v["selection_score"] - other["validation"]["selection_score"],
+                    **direct,
+                )
+            )
+    pd.DataFrame(contrasts).to_csv(out / "paired_differences.csv", index=False)
     df = pd.DataFrame(records)
     df.to_csv(out / "seed_results.csv", index=False)
     pd.DataFrame(per_class).to_csv(out / "class_changes.csv", index=False)
     summary = df.groupby(["backbone", "strategy"]).agg(
         {"score": ["mean", "std"], "delta": ["mean", "std"], "training_time_s": "mean", "peak_gpu_mb": "max"}
     )
-    summary.to_csv(out / "comparison.csv")
+    summary.to_csv(out / "comparison.csv", na_rep="NA")
     save_json(intervals, out / "bootstrap.json")
     for field, title in [
         ("score", "Validation selection score"),
@@ -160,12 +201,20 @@ def compare(rows: list[dict], pair: list[str], seeds: list[int], cfg: dict, out:
                 blockers.append("paired interval includes non-improvement")
             reasons[arm] = blockers
             if not blockers:
-                candidates.append((-group.score.mean(), group.score.std(ddof=0), ARMS.index(arm), arm))
+                candidates.append((-group.score.mean(), ARMS.index(arm), arm))
         chosen = min(candidates)[-1] if candidates else "imagenet"
         group = df[(df.backbone == name) & (df.strategy == chosen)]
         seed = int(min(zip(abs(group.score - group.score.mean()), group.seed))[1])
         decisions[name] = dict(strategy=chosen, representative_seed=seed, guards=reasons)
-    result = dict(mode=mode, eligible_for_handoff=mode == "full", decisions=decisions, official_test_used=False, policy=cfg)
+    result = dict(
+        seed_variability="not estimable" if len(seeds) == 1 else "sample SD",
+        intervals="nominal paired study bootstrap",
+        mode=mode,
+        eligible_for_handoff=mode == "full",
+        decisions=decisions,
+        official_test_used=False,
+        policy=cfg,
+    )
     save_json(result, out / "selection_report.json")
     return result
 

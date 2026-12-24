@@ -13,7 +13,16 @@ vindr_images: /content/drive/MyDrive/VnDir_Mammo/images/images_png
 output: /content/drive/MyDrive/SANVIA_Stage2_Outputs
 enabled_sources: [CBIS-DDSM, CMMD, INbreast]
 strategies: [sequential, multi-dataset]
-seeds: [42, 123, 2026]
+seeds: [42]
+backbones: [ConvNeXt-Tiny, Swin-V2-T, ResNet50]
+clean_archive: null  # Private protocol directory. No real training without validated references.
+selection_sha256: null
+work_root: null  # Optional local scratch for large artifacts
+training_scope: null
+stage_images: false
+fast_input: false
+fast_compute: false
+scope_audit: null
 pretrained: true
 pair_override: null
 reduced_sources: false
@@ -78,7 +87,7 @@ source_training:
   backbone_lr: 0.00001
   weight_decay: 0.0001
   clip_norm: 1.0
-  amp: true
+  amp: false
   l2sp: 0.0
   replay_fraction: 0.0
   batch_by_backbone: {}
@@ -89,7 +98,7 @@ selection:
   max_qwk_regression: 0.05
   max_minority_recall_regression: 0.05
   max_overfit_gap: 0.30
-  bootstrap_iterations: 0
+  bootstrap_iterations: 2000
   bootstrap_seed: 721
 mlflow: true
 dvc: false

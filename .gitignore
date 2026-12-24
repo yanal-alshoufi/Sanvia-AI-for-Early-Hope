@@ -66,3 +66,10 @@ Sanvia_Domain_Adabtion_Datasets/
 # Private clean Stage 1 run and local cache
 SANVIA_Stage1_Clean_Expanded/
 sanvia_clean_work/
+
+# Private research transfers and local downloads
+*.sanvia
+*.zip
+stage3_handoff/
+SANVIA_Transfer_Work/
+*.private.yaml

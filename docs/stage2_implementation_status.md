@@ -1,3 +1,13 @@
+# Clean Stage 2 implementation ledger
+
+The separate work branch extends the clean benchmark and preserves its historical training archive. See [current status](PROJECT_STATUS.md) and [protocol, experiment registry and recovery](clean_transfer.md). The remaining entries cover earlier branches.
+
+The regression run passed 330 tests with nine plotting-library deprecation warnings. A subsequent focused run passed seven tests after adding the notebook check, independent archive fixture, partial model backup and offline ZIP verifier. The integration fixture exercises six source fits and nine synthetic target results using small substitute encoders. Separate CPU checks with random torchvision weights and 384-pixel inputs verified all three architectures, freeze and optimizer behavior, both heads and exact output recovery. These checks cannot establish clinical performance.
+
+The private evidence replay checked 24 completions and 96 file digests, then recomputed the three candidate validation results. CPU and archived CUDA builds of torch and torchvision differed. Runtime matching remains open. No new clinical training, source authorization or official test access occurred.
+
+---
+
 # SANVIA Stage 2 implementation status
 
 Base commit `050eae24f2d4ee5be9d9f9f3f929e3fa672f6a3a` on `origin/master`. Development branch `stage2-domain-adaptation`. Update this ledger after each acceptance run.

@@ -277,7 +277,7 @@ def synthetic_batch(spec, cfg, age, device):
 
 def trial(cls, cfg, name, age, device, local):
     """No pretrained weights, clinical records or disk checkpoints in the speed gate."""
-    training.set_global_seed(123, True)
+    training.set_global_seed(cfg.get("probe_seed", 123), True)
     spec = get_backbone_spec(cfg, name)
     batches = synthetic_batch(spec, cfg, age, device)
     model = training.build_model(spec, cfg["training"], age, pretrained=False).to(device)
