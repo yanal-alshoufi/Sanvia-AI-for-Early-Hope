@@ -8,6 +8,7 @@ from time import perf_counter as clock
 import numpy as np
 import torch
 
+from sanvia.models.backbone_factory import build_backbone
 from sanvia.models.multitask_model import build_model
 from sanvia.stage2.source_data import draws, loader
 from sanvia.stage2.stage1_artifacts import require
@@ -36,8 +37,8 @@ def sync(device):
         torch.cuda.synchronize()
 
 
-def qualify(ds, model, device, batches=6):
-    """Compare all inputs, labels, masks, order, RNG and batched forward throughput."""
+def qualify(ds, encoder, device, batches=6):
+    """Check source loader parity and time the encoder on valid source views."""
     from sanvia.stage2.acceleration import helper
 
     from .config import ROOT
@@ -65,10 +66,13 @@ def qualify(ds, model, device, batches=6):
                     loading = clock() - t
                     hashes.append(fingerprint(b))
                     t = clock()
-                    model(b["images"].to(device, non_blocking=True))
+                    # Match SourceModel.forward. CMMD has no target age input.
+                    views = b["images"].to(device, non_blocking=True)
+                    valid = b["view_mask"].to(device, non_blocking=True)
+                    features = encoder(views[valid])
                     sync(device)
                     if i:
-                        images += len(b["images"]) * 2
+                        images += len(features)
                         wait += loading
                         elapsed += loading + clock() - t
             state = capture_rng_state()
@@ -164,7 +168,7 @@ def benchmark(snapshot, spec, ds, device, root, rate=None, alternatives=False, c
     precision = torch.get_float32_matmul_precision()
     tf = torch.backends.cudnn.allow_tf32
     try:
-        net = build_model(spec, snapshot.config["training"], snapshot.data.age_enabled, pretrained=False).to(device).eval()
+        net = build_backbone(spec, pretrained=False).to(device).eval()
         rows, chosen = qualify(ds, net, device)
         del net
         trials = []

@@ -171,12 +171,14 @@ def test_backup_interruption_and_corruption(tmp_path, monkeypatch):
         restart.restore("source")
 
 
-def test_cache(toy, monkeypatch):
+@pytest.mark.parametrize("age_enabled", [False, True])
+def test_cache(toy, monkeypatch, age_enabled):
     from sanvia.data.dataset import PairedAugmenter
     from sanvia.models.multitask_model import MultiViewMultiTaskModel
     from sanvia.stage2b import benchmark as bm
     from sanvia.stage2b.source import build_backbone
 
+    monkeypatch.setattr(bm, "build_backbone", build_backbone)
     monkeypatch.setattr(bm, "build_model", lambda s, t, a, pretrained: MultiViewMultiTaskModel(build_backbone(s), t, a))
     train, val = [{n: toy.dataset(n, p, False) for n in NAMES} for p in ("train", "validation")]
     ds = train["CMMD"]
@@ -195,12 +197,29 @@ def test_cache(toy, monkeypatch):
 
         m.setattr(Path, "read_bytes", fail)
         assert fingerprint(ds[(0, 42)]) == before
+    # CMMD supplies only images even when the VinDr classifier requires age.
+    monkeypatch.setattr(toy.snapshot.data, "age_enabled", age_enabled)
     out = benchmark(toy.snapshot, toy.spec, ds, toy.device, toy.root)
     assert out["trials"][0]["images_s"] > 0 and out["loaders"][0]["compatible"]
     ds.rows[0]["official_split"] = "test"
     with pytest.raises(ValueError):
         source_jobs(train, val)
     caches.close()
+
+
+def test_source_probe_excludes_padded_views(toy):
+    from sanvia.stage2b.benchmark import qualify
+
+    ds = toy.train["CMMD"]
+    ds.ready[0]["view_mask"][1] = False
+    ds.ready[0]["images"][1].fill_(float("nan"))
+
+    def encoder(views):
+        assert views.shape == (15, 3, 8, 8) and torch.isfinite(views).all()
+        return views.mean((2, 3))
+
+    rows, _ = qualify(ds, encoder, toy.device, batches=1)
+    assert rows[0]["images_s"] * rows[0]["seconds"] == pytest.approx(15)
 
 
 def test_default_notebook(monkeypatch):
