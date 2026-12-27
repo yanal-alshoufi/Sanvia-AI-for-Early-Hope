@@ -16,6 +16,7 @@ from sanvia.training.checkpointing import capture_rng_state, restore_rng_state
 from sanvia.utils.seed import set_global_seed
 
 from .cache import DEFAULT, GIB, fingerprint
+from .precision import protect_attention
 
 
 def hardware(root):
@@ -37,7 +38,7 @@ def sync(device):
         torch.cuda.synchronize()
 
 
-def qualify(ds, encoder, device, batches=6):
+def qualify(ds, encoder, device, batches=6, amp=False):
     """Check source loader parity and time the encoder on valid source views."""
     from sanvia.stage2.acceleration import helper
 
@@ -69,7 +70,8 @@ def qualify(ds, encoder, device, batches=6):
                     # Match SourceModel.forward. CMMD has no target age input.
                     views = b["images"].to(device, non_blocking=True)
                     valid = b["view_mask"].to(device, non_blocking=True)
-                    features = encoder(views[valid])
+                    with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
+                        features = encoder(views[valid])
                     sync(device)
                     if i:
                         images += len(features)
@@ -102,6 +104,7 @@ def trial(snapshot, spec, device, policy, steps=2):
         torch.backends.cudnn.allow_tf32 = policy == "tf32"
         torch.set_float32_matmul_precision("high" if policy == "tf32" else "highest")
     model = build_model(spec, snapshot.config["training"], snapshot.data.age_enabled, pretrained=False).to(device)
+    protect_attention(model, policy == "fp16")
     if policy == "channels_last":
         model.to(memory_format=torch.channels_last)
     if policy == "compile":
@@ -169,22 +172,25 @@ def benchmark(snapshot, spec, ds, device, root, rate=None, alternatives=False, c
     tf = torch.backends.cudnn.allow_tf32
     try:
         net = build_backbone(spec, pretrained=False).to(device).eval()
-        rows, chosen = qualify(ds, net, device)
+        amp = snapshot.config["training"]["amp"] and device.type == "cuda"
+        protect_attention(net, amp)
+        rows, chosen = qualify(ds, net, device, amp=amp)
         del net
         trials = []
-        policies = ["fp32"]
+        primary = "fp16" if amp else "fp32"
+        policies = [primary]
         if alternatives and device.type == "cuda":
-            policies += ["channels_last", "fused", "fp16"]
+            policies = ["fp32", "channels_last", "fused", "fp16"]
             if torch.cuda.get_device_capability()[0] >= 8:
                 policies.append("tf32")
-            if torch.cuda.is_bf16_supported():
+            if torch.cuda.get_device_capability()[0] >= 8 and torch.cuda.is_bf16_supported():
                 policies.append("bf16")
             if compile_probe:
                 policies.append("compile")
         for p in policies:
             try:
                 pred, result = trial(snapshot, spec, device, p)
-                if p == "fp32":
+                if p == policies[0]:
                     ref = pred
                 result.update(max_abs_logit_delta=float((pred - ref).abs().max()))
                 result["compute_only_24_epochs_units"] = (
@@ -192,7 +198,7 @@ def benchmark(snapshot, spec, ds, device, root, rate=None, alternatives=False, c
                 )
                 trials.append(result)
             except (RuntimeError, ValueError) as error:
-                if p == "fp32":
+                if p in (primary, policies[0]):
                     raise
                 trials.append(dict(policy=p, failed=type(error).__name__))
         return dict(
@@ -203,6 +209,8 @@ def benchmark(snapshot, spec, ds, device, root, rate=None, alternatives=False, c
             units_per_hour=rate,
             attention="torchvision default kernels",
             policy="diagnostic only",
+            primary=primary,
+            delta_reference=policies[0],
         )
     finally:
         torch.set_float32_matmul_precision(precision)

@@ -11,13 +11,13 @@
 
 The new branch did not exist at inspection. No project AGENTS.md was present. The Stage 1 data reader fits class weights, intensity and age only on training data. The historical six-backbone archive authenticates the reviewed split. The clean extension adds ConvNeXt and Swin, fixes all resolutions at 384 and uses FP32 and serial target augmentation. The original Stage 2 validates three reference rows, trains six supervised arms, exports encoder-only source weights, replays the best complete classifier and applies validation guards. Source training used stage-end transfer, not retrospective target selection. Preserve the clean target optimizer, mask reduction and tie handling.
 
-Main risks were insufficient source coverage, task mismatch, destructive updates, last-source bias, unmeasured validation selection uncertainty, small-file reads, loss of local rolling state, and the absence of archived best weights when only reports were retained. The earlier source counter could count a scaler skip if AMP were enabled. The new primary loop permits FP32 only. No repair is applied to historical results. New code lives under `sanvia.stage2b` and reuses the existing phenotype, evidence, loader, optimization and evaluation helpers. The old FULL guard stays at 216.
+Main risks were insufficient source coverage, task mismatch, destructive updates, last-source bias, unmeasured validation selection uncertainty, small-file reads, loss of local rolling state, and the absence of archived best weights when only reports were retained. The earlier source counter could count a scaler skip if AMP were enabled. The v2 loop counts committed updates and replays overflowed windows under FP16 AMP. No repair is applied to historical results. New code lives under `sanvia.stage2b` and reuses the existing phenotype, evidence, loader, optimization and evaluation helpers. The old FULL guard stays at 216.
 
 ## Fixed screening design
 
 | ID | Initialization | Order and adaptation | Target |
 |---|---|---|---|
-| A0 | Historical ImageNet | Direct reference, verified predictions | Import once |
+| A0 | Original ImageNet | Direct reference, no source fit | Fresh FP16 target |
 | A1 | Original ImageNet | Sequential-600, all blocks after each warm-up | Fresh |
 | A2 | Original ImageNet | MultiDataset-600, joint full control | Fresh |
 | B2 | Original ImageNet | MultiDataset-SelectiveFT-600 | Fresh |
@@ -36,7 +36,7 @@ A presentation is a supervised sample with one or two available projections. Eac
 
 | Setting | Source | VinDr |
 |---|---|---|
-| Input and precision | 384 × 384, FP32 | Same, CC then MLO |
+| Input and precision | 384 × 384, FP16 AMP | Same, CC then MLO |
 | Physical × accumulation | 8 × 2 | 8 × 2, final partial window retained |
 | AdamW decay and clip norm | 0.0001 and 1 | Same |
 | Frozen head LR | 0.001 initial | 0.001 fixed |
@@ -76,4 +76,4 @@ The target counts use the last round(N × fraction) registered encoder tensors, 
 
 ## Analysis plan
 
-Compare every fresh arm against A0. Also report A1−A2, B2−A2, B3−A2 and B2−B3. Optional budget contrasts use fresh minus historical. Negative values always favor the second named arm. See [methodology](STAGE2B_METHODOLOGY.md) for definitions. No real outcome is recorded in this repository.
+Compare every fresh arm against A0. Also report A1−A2, B2−A2, B3−A2 and B2−B3. Only the imported FP32 group permits budget contrasts using fresh minus historical. Negative values always favor the second named arm. See [methodology](STAGE2B_METHODOLOGY.md) for definitions. No real outcome is recorded in this repository.

@@ -55,7 +55,7 @@ def identity(ev, name, arm, opt, scope, initial):
     td = ev.snapshot.data
     return dict(
         schema=protocol()["schema"],
-        config=config_hash(protocol(), 64),
+        config=config_hash(protocol(opt.precision), 64),
         code=ev.code,
         commit=ev.commit,
         scope=scope,
@@ -69,7 +69,7 @@ def identity(ev, name, arm, opt, scope, initial):
         source_audit=ev.audit,
         sources={n: data["fingerprint"] for n, data in ev.records.items()},
         target_config=config_hash(run_config_subset(cfg, name), 64),
-        precision="fp32",
+        precision=opt.precision,
         torch=str(torch.__version__),
         vision=str(torchvision.__version__),
         python=platform.python_version(),
@@ -87,6 +87,9 @@ def verification(run, ev):
     td = ev.snapshot.data
     cfg = ev.snapshot.config
     spec = get_backbone_spec(cfg, ident["backbone"])
+    amp = cfg["training"]["amp"]
+    require(ident.get("precision", "fp32") == ("fp16" if amp else "fp32"), "Mixed precision in comparison")
+    require(not amp or ident["reconstructed"], "FP16 requires independent A0")
     source = {}
     if arm != "A0":
         require(run.complete("source"), "Missing source seal")
@@ -125,6 +128,10 @@ def verification(run, ev):
     early = EarlyStopping(tr["phase2"]["early_stopping_patience"], tr["phase2"]["early_stopping_min_delta"])
     for e, row in enumerate(h, 1):
         require(not early.should_stop and row["epoch"] == e and row["phase"] == (1 if e <= f else 2), "Epoch order changed")
+        if amp:
+            per_update = tr["effective_batch_size"]
+            expected_steps = (len(td.train_df) + per_update - 1) // per_update
+            require(row["updates"] == expected_steps and row["loss_scale"] > 0, "Incomplete AMP epoch")
         if e > f:
             early.step(row["val_macro_f1_mean"])
     best = max(h, key=lambda r: r["val_macro_f1_mean"])
@@ -148,6 +155,9 @@ def analyze(ev, name, runs, expected, old=None):
         counts = td.train_df.loc[td.train_df[t + "_valid"], t + "_encoded"].value_counts()
         minority[t] = list(map(int, counts[counts == counts.min()].index))
     frames, results, proof, sources, targets = {}, {}, {}, {}, {}
+    precision = "fp16" if ev.snapshot.config["training"]["amp"] else "fp32"
+    if precision == "fp16":
+        require("A0" in runs and not old, "FP16 requires matched A0 and excludes FP32 history")
     if "A0" not in runs:
         path, meta = ev.baseline(name)
         frames["A0"] = frame(path, td)
@@ -181,6 +191,7 @@ def analyze(ev, name, runs, expected, old=None):
     decision = decide(results, contrasts, proof, expected)
     return dict(
         backbone=name,
+        precision=precision,
         summary=ev.summary(),
         results=results,
         sources=sources,
@@ -192,13 +203,13 @@ def analyze(ev, name, runs, expected, old=None):
 
 
 def group(scope, opt, name):
-    return Path(scope) / opt.repeat / ("reconstructed" if opt.reconstructed else "imported") / name
+    return Path(scope) / opt.precision / opt.repeat / ("reconstructed" if opt.reconstructed else "imported") / name
 
 
 def origin(ev, name, opt, base, remote, train=False):
     if not opt.reconstructed:
         return ev.references[name]["identity"]["initialization"]
-    if train and opt.mode == "REBUILD_A0":
+    if train and opt.mode in ("REBUILD_A0", "PILOT"):
         spec = get_backbone_spec(ev.snapshot.config, name)
         return verify_initialization(build_backbone(spec), weights_metadata(spec), base)
     for folder in (base, remote):
@@ -266,6 +277,7 @@ def execute(opt: Options, old=None):
         rows = status(WORK) + status(PRIVATE)
         for row in rows:
             print(
+                row["identity"].get("precision", "fp32"),
                 row["identity"]["scope"],
                 row["identity"]["backbone"],
                 row["identity"]["strategy"],
@@ -286,6 +298,9 @@ def execute(opt: Options, old=None):
             rebuild=opt.reconstructed,
             metadata_only=opt.mode in ("CHECK", "STORAGE", "AUDIT", "BENCHMARK"),
         )
+        # Historical evidence has already been authenticated with the original configuration.
+        ev.snapshot.config["training"]["amp"] = opt.precision == "fp16"
+        print("Stage 2B", opt.precision, "fresh A0" if opt.reconstructed else "archived A0")
         print(ev.summary(), pairs(ev.train["CMMD"])[1])
         if ev.references:
             print("Verified reference", ev.baseline(opt.backbone)[1])
@@ -303,6 +318,10 @@ def execute(opt: Options, old=None):
             jobs = confirmation(winner)
         if opt.mode == "REBUILD_A0":
             jobs = [(opt.backbone, ("A0",))]
+        if opt.precision == "fp16" and (opt.training or opt.mode == "BENCHMARK"):
+            require(
+                torch.cuda.is_available() and torch.cuda.get_device_capability() >= (5, 3), "Select a CUDA GPU supporting FP16"
+            )
         if opt.training:
             require(torch.cuda.is_available(), "Select a compatible GPU for real training")
             opt.approve()
@@ -358,10 +377,9 @@ def process(ev, opt, name, arms, caches, device):
             base / "reference" / "status.json",
         )
     if opt.training:
-        reference_group = group("screening", opt, name) if scope == "pilot" else g
-        init = origin(ev, name, opt, WORK / reference_group, PRIVATE / reference_group, True)
-        if opt.reconstructed and arms != ("A0",):
-            baseline = lookup(ev, name, opt, "screening" if scope == "pilot" else scope, "A0", init)
+        init = origin(ev, name, opt, base, remote, True)
+        if opt.reconstructed and scope != "pilot" and arms != ("A0",):
+            baseline = lookup(ev, name, opt, scope, "A0", init)
             require(baseline is not None, "Rebuild this backbone's reference first")
             verification(baseline, ev)
         for arm in arms:
@@ -391,7 +409,7 @@ def process(ev, opt, name, arms, caches, device):
     probe = (
         benchmark(ev.snapshot, spec, ev.train["CMMD"], device, WORK, opt.rate, opt.mode == "BENCHMARK", opt.compile_probe)
         if (opt.benchmark and opt.mode != "REBUILD_A0") or opt.mode == "BENCHMARK"
-        else dict(chosen=DEFAULT)
+        else dict(chosen=DEFAULT, units_per_hour=opt.rate)
     )
     probe.update(cache=caches.report, storage=budget)
     save_json(probe, base / "benchmark.json")

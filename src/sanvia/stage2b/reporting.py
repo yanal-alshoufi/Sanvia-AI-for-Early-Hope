@@ -275,7 +275,7 @@ def publish(root: Path, report, frames, runs, ev):
     save_json(
         dict(
             report,
-            design=protocol(),
+            design=protocol(report["precision"]),
             target=ev.snapshot.config["training"],
             commit=ev.commit,
             code=ev.code,
@@ -289,7 +289,7 @@ def publish(root: Path, report, frames, runs, ev):
         "",
         f"Decision **{d['winner']}**",
         "",
-        "The comparison uses seed 42, paired 384 px views, FP32 and AdamW. A0 is direct transfer. A1 uses sequential supervision, A2 joint supervision, B2 selective unfreezing and B3 an auxiliary CMMD objective.",
+        f"The comparison uses seed 42, paired 384 px views, {report['precision'].upper()} and AdamW. A0 is direct transfer. A1 uses sequential supervision, A2 joint supervision, B2 selective unfreezing and B3 an auxiliary CMMD objective.",
         "Each adaptation uses 24 frozen and 576 adaptation updates. B2 opens the final stage at update 25 and a deeper tail at 217. VinDr uses four frozen epochs and up to twenty fine-tuning epochs.",
         f"Development has {report['summary']['training']} training and {report['summary']['validation']} validation breasts. See datasets.csv for identities and eligible counts, and research.json for schedules and fits.",
         "",

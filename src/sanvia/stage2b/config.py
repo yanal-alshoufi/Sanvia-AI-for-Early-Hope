@@ -18,14 +18,16 @@ MODES = (*AUTH, "CHECK", "AUDIT", "STORAGE", "BENCHMARK", "STATUS", "ANALYZE", "
 NONE = "NO_ADAPTATION_WINNER"
 
 
-def protocol():
+def protocol(precision="fp16"):
     p = yaml.safe_load((ROOT / "configs/stage2b_adaptation.yaml").read_text())
     require(
         p["arms"] == ["A0", *ARMS]
         and (p["screen"], *p["confirmation"]) == BACKBONES
-        and (p["seed"], p["resolution"], p["precision"]) == (42, 384, "fp32"),
+        and (p["seed"], p["resolution"], p["precision"]) == (42, 384, "fp16"),
         "Changed screening protocol",
     )
+    require(precision in ("fp32", "fp16"), "Unknown numerical policy")
+    p["precision"] = precision
     s = p["source"]
     require(
         tuple(s["quotas"]) == NAMES
@@ -47,7 +49,8 @@ class Options:
     training: bool = False
     backup: bool = False
     official_test: bool = False
-    reconstructed: bool = False
+    precision: str = "fp16"
+    reconstructed: bool = True
     benchmark: bool = True
     compile_probe: bool = False
     rate: float | None = None
@@ -66,6 +69,8 @@ class Options:
             self.training is (self.mode in AUTH) and (not self.backup or self.training),
             "Explicit training intent required only for training",
         )
+        require(self.precision in ("fp16", "fp32"), "Unsupported precision")
+        require(self.precision != "fp16" or self.reconstructed, "FP16 requires a fresh matched A0")
         require(self.mode != "REBUILD_A0" or self.reconstructed, "Use an isolated reconstructed group")
         require(self.rate is None or self.rate > 0, "Invalid hourly rate")
 

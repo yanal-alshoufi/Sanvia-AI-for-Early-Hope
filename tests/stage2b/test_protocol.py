@@ -54,7 +54,7 @@ def test_reject(options):
 
 @pytest.mark.parametrize("mode", AUTH)
 def test_approvals(mode):
-    opt = Options(mode=mode, training=True, backup=True, reconstructed=mode == "REBUILD_A0")
+    opt = Options(mode=mode, training=True, backup=True, reconstructed=True)
     with pytest.raises(ValueError):
         opt.approve(lambda p: "START SANVIA FULL 42")
     with pytest.raises(ValueError):
@@ -243,5 +243,5 @@ def test_default_notebook(monkeypatch):
     for cell in book.cells:
         if cell.cell_type == "code":
             exec(cell.source, env)
-    assert env["options"] == Options()
+    assert env["options"] == Options(rate=1.32)
     assert book.metadata.colab.private_outputs and env["result"] is None

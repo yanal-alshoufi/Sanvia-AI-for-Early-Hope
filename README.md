@@ -4,7 +4,7 @@ Start with [the Stage 2B notebook](https://colab.research.google.com/github/yana
 
 [Colab guide](docs/STAGE2B_COLAB_GUIDE.md) · [Protocol and counts](docs/STAGE2B_EXPERIMENTS.md) · [Methodology](docs/STAGE2B_METHODOLOGY.md) · [Recovery](docs/STAGE2B_RECOVERY.md) · [Performance](docs/STAGE2B_PERFORMANCE.md)
 
-This branch screens ConvNeXt-Tiny at seed 42 against an authenticated ImageNet reference. Four fresh methods each have 600 successful source updates. Confirmation on other backbones requires a verified winner and a separate start. No private evidence or real Stage 2B result is published here.
+This branch defaults to FP16 automatic mixed precision on CUDA. At seed 42, run a source PILOT, then REBUILD_A0 to fit a matching ImageNet reference on VinDr before FULL_SCREENING with ConvNeXt-Tiny. Historical FP32 comparisons are a separate option. Four fresh methods each have 600 successful source updates. Confirmation on other backbones requires a verified winner and a separate start. No private evidence or real Stage 2B result is published here.
 
 All workflows below describe their historical revisions. Use the entry point above for Stage 2B.
 

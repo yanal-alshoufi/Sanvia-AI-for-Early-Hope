@@ -17,6 +17,7 @@ def main():
             i = row["identity"]
             print(
                 root.name,
+                i.get("precision", "fp32"),
                 i["scope"],
                 i.get("repeat"),
                 i["backbone"],

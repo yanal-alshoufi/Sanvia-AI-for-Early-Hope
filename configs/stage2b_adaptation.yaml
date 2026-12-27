@@ -1,6 +1,6 @@
-schema: sanvia-2b-v1
+schema: sanvia-2b-v2
 seed: 42
-precision: fp32
+precision: fp16
 resolution: 384
 arms: [A0, A1, A2, B2, B3]
 screen: ConvNeXt-Tiny

@@ -1,4 +1,4 @@
-"""One FP32 source loop for sequential, joint, selective and multi-view fits."""
+"""One shared source loop for sequential, joint, selective and multi-view fits."""
 
 import hashlib
 from collections import Counter
@@ -21,6 +21,7 @@ from sanvia.utils.seed import set_global_seed
 
 from .config import NAMES, schedule
 from .contrastive import PairingBlocked, Queue, pairs, projection
+from .precision import make_scaler, protect_attention, update
 from .trainability import activate, inventory
 
 
@@ -58,7 +59,7 @@ def distribution(train, weights):
 
 
 @torch.inference_mode()
-def validate(model, val, names, weights, settings, device):
+def validate(model, val, names, weights, settings, device, amp=False):
     model.eval()
     result = {}
     for name in names:
@@ -66,10 +67,11 @@ def validate(model, val, names, weights, settings, device):
         acc = {k: [] for k in tasks}
         for raw in loader(val[name], dict(settings, workers=0)):
             b = batch_to_device(raw, device)
-            out = model(b["images"], b["view_mask"], name)
+            with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
+                out = model(b["images"], b["view_mask"], name)
             for k, p in out.items():
                 mask = b[k + "_mask"]
-                acc[k].append((p[mask], b[k][mask]))
+                acc[k].append((p[mask].float(), b[k][mask]))
         scores, losses, diagnostics = {}, {}, {}
         for k, t in tasks.items():
             p, y = [torch.cat(v) for v in zip(*acc[k])]
@@ -112,6 +114,9 @@ def optimize(model, step, s):
 def fit_source(run, spec, train, val, device, settings, interrupt=None):
     identity = run.identity
     arm = identity["strategy"]
+    amp = identity.get("precision", "fp32") == "fp16"
+    require(not amp or identity["scope"] == "synthetic" or device.type == "cuda", "FP16 requires CUDA")
+    scaler = make_scaler(device, amp)
     folder = run.root / "source"
     path = folder / "encoder.pt"
     if run.complete("source"):
@@ -129,6 +134,7 @@ def fit_source(run, spec, train, val, device, settings, interrupt=None):
             raise PairingBlocked(f"CMMD needs two independent verified training CC/MLO pairs. {pairing}")
         with torch.random.fork_rng(devices=[]):
             model.projection = projection(bb.feature_dim)
+    protect_attention(model, amp)
     model.to(device)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
@@ -152,6 +158,9 @@ def fit_source(run, spec, train, val, device, settings, interrupt=None):
             "Source cursor mismatch",
         )
         model.load_state_dict(state["model"], strict=True)
+        require(bool(state["scaler"]) == amp, "Mismatched source scaler")
+        if amp:
+            scaler.load_state_dict(state["scaler"])
     streams = {}
     for i, n in enumerate(NAMES):
         remaining = sum(p["source"] == n for p in plan[start:])
@@ -177,55 +186,61 @@ def fit_source(run, spec, train, val, device, settings, interrupt=None):
         phase_key = stage + "/" + phase
         if phase_key not in phases:
             phases[phase_key] = inventory(model)
-        opt.zero_grad(set_to_none=True)
         t = clock()
         window = [next(streams[n]) for _ in range(s["accumulation"])]
         wait = clock() - t
         tasks = train[n].tasks
         mass = label_mass(window, tasks, cpu[n])
-        pending, negatives = [], []
-        supervised = contrast = aux_time = grad = 0.0
-        aux_batches = 0
         ids = [x for b in window for x in b["sample_id"]]
         require(len(ids) == 16, "Incomplete source update")
-        for raw in window:
-            b = batch_to_device(raw, device)
-            indices = [j for j, x in enumerate(raw["sample_id"]) if x in keys] if n == "CMMD" and phase == "full" else []
-            features = []
-            hook = bb.register_forward_hook(lambda _m, _x, y, dest=features: dest.append(y)) if indices else None
-            try:
-                out = model(b["images"], b["view_mask"], n)
-            finally:
-                if hook:
-                    hook.remove()
-            require(
-                set(out) == set(tasks)
-                and all(y.shape[-1] == len(tasks[k]["classes"]) and torch.isfinite(y).all() for k, y in out.items()),
-                "Invalid logits or head width",
-            )
-            loss, _ = masked_loss(out, b, tasks, weights[n], mass)
-            require(loss is not None and torch.isfinite(loss), "Empty or nonfinite supervision")
-            supervised += float(loss.detach())
-            if indices:
-                tick = clock()
-                mask = b["view_mask"]
-                slots = features[0].new_zeros((*mask.shape, bb.feature_dim))
-                slots[mask] = features[0]
-                x = slots[indices]
-                aux, item, ns = queue.loss(model.projection, x, [keys[raw["sample_id"][j]] for j in indices])
-                pending.append(item)
-                if aux is not None:
-                    negatives.extend(ns)
-                    aux_batches += 1
-                    term = aux * s["contrastive_weight"] / s["accumulation"]
-                    grad += float(torch.autograd.grad(term, x, retain_graph=True)[0].norm())
-                    loss = loss + term
-                    contrast += float(aux.detach()) / s["accumulation"]
-                aux_time += clock() - tick
-            loss.backward()
-        norm = float(nn.utils.clip_grad_norm_(model.parameters(), s["clip"], error_if_nonfinite=True))
+
+        def backward(window=window, n=n, phase=phase, tasks=tasks, mass=mass):
+            pending, negatives = [], []
+            supervised = contrast = aux_time = grad = 0.0
+            aux_batches = 0
+            for raw in window:
+                b = batch_to_device(raw, device)
+                indices = [j for j, x in enumerate(raw["sample_id"]) if x in keys] if n == "CMMD" and phase == "full" else []
+                features = []
+                hook = bb.register_forward_hook(lambda _m, _x, y, dest=features: dest.append(y)) if indices else None
+                try:
+                    with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
+                        out = model(b["images"], b["view_mask"], n)
+                finally:
+                    if hook:
+                        hook.remove()
+                require(
+                    set(out) == set(tasks)
+                    and all(y.shape[-1] == len(tasks[k]["classes"]) and torch.isfinite(y).all() for k, y in out.items()),
+                    "Invalid logits or head width",
+                )
+                loss, _ = masked_loss(out, b, tasks, weights[n], mass)
+                require(loss is not None and torch.isfinite(loss), "Empty or nonfinite supervision")
+                supervised += float(loss.detach())
+                if indices:
+                    tick = clock()
+                    mask = b["view_mask"]
+                    # Projection, similarity and auxiliary reduction stay in FP32.
+                    f = features[0].float()
+                    slots = f.new_zeros((*mask.shape, bb.feature_dim))
+                    slots[mask] = f
+                    x = slots[indices]
+                    aux, item, ns = queue.loss(model.projection, x, [keys[raw["sample_id"][j]] for j in indices])
+                    pending.append(item)
+                    if aux is not None:
+                        negatives.extend(ns)
+                        aux_batches += 1
+                        term = aux * s["contrastive_weight"] / s["accumulation"]
+                        grad += float(torch.autograd.grad(term, x, retain_graph=True)[0].norm())
+                        loss = loss + term
+                        contrast += float(aux.detach()) / s["accumulation"]
+                    aux_time += clock() - tick
+                scaler.scale(loss).backward()
+            return pending, negatives, supervised, contrast, aux_time, grad, aux_batches
+
+        values, norm, retries = update(model, opt, scaler, s["clip"], backward)
+        pending, negatives, supervised, contrast, aux_time, grad, aux_batches = values
         lrs = [g["lr"] for g in opt.param_groups]
-        opt.step()
         scheduler.step()
         queue.commit(pending)
         counts[n] += 1
@@ -246,7 +261,8 @@ def fit_source(run, spec, train, val, device, settings, interrupt=None):
             unique=len(seen[n]),
             reuse=1 - len(seen[n]) / samples,
             passes=samples / len(train[n]),
-            skipped=0,
+            skipped=retries,
+            loss_scale=scaler.get_scale(),
             valid={k: sum(int(b[k + "_mask"].sum()) for b in window) for k in tasks},
             percent=phases[phase_key]["percent"],
             head_lr=lrs[0],
@@ -272,7 +288,7 @@ def fit_source(run, spec, train, val, device, settings, interrupt=None):
         labels = []
         if boundary or i % s["eval_every"] == 0:
             tick = clock()
-            v = validate(model, val, step["seen"], weights, settings, device)
+            v = validate(model, val, step["seen"], weights, settings, device, amp)
             rec.update(validation=v, validation_s=clock() - tick, endpoint=endpoint)
             score = v[stage]["score"] if stage != "joint" else sum(x["score"] for x in v.values()) / len(v)
             if score > best.get(stage, {}).get("score", -1):
@@ -292,7 +308,7 @@ def fit_source(run, spec, train, val, device, settings, interrupt=None):
                     counts=counts,
                     sampling=sampling,
                     phase=phase,
-                    scaler=None,
+                    scaler=scaler.state_dict() if amp else None,
                     seen=seen,
                     queue=queue.state(),
                     history=history,
@@ -310,7 +326,7 @@ def fit_source(run, spec, train, val, device, settings, interrupt=None):
                 elapsed_s=sum(r["seconds"] + r.get("validation_s", 0) for r in history),
             )
             print(
-                f"{spec.name} {arm} {i}/{len(plan)} {n} {counts[n]}/{s['quotas'][n] + s['warmup_updates']} {phase} {rec['percent']:.1f}% loss {rec['loss']:.4f} aux {rec['contrastive']} lr {lrs} grad {norm:.2f} {16 / rec['seconds']:.1f} samples/s GPU {rec['peak_mb']:.0f} MiB wait {wait:.2f}s val {rec.get('validation', {})} {rec.get('validation_s', 0):.1f}s save {times['local_s']:.1f}s durable {run.record['durable']} ETA {(len(plan) - i) * (clock() - began) / (i - start) / 60:.1f} min",
+                f"{spec.name} {arm} {i}/{len(plan)} {n} {counts[n]}/{s['quotas'][n] + s['warmup_updates']} {phase} {rec['percent']:.1f}% loss {rec['loss']:.4f} aux {rec['contrastive']} lr {lrs} grad {norm:.2f} retries {retries} scale {scaler.get_scale()} {16 / rec['seconds']:.1f} samples/s GPU {rec['peak_mb']:.0f} MiB wait {wait:.2f}s val {rec.get('validation', {})} {rec.get('validation_s', 0):.1f}s save {times['local_s']:.1f}s durable {run.record['durable']} ETA {(len(plan) - i) * (clock() - began) / (i - start) / 60:.1f} min",
                 flush=True,
             )
         if interrupt == i:

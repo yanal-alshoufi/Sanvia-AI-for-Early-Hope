@@ -182,7 +182,10 @@ def load(drive, commit, full=False, rebuild=False, metadata_only=False):
     )
     if rebuild or (metadata_only and old != expected):
         refs = {}
-        print("A0 predictions NOT verified. Archive requires", old["torch"], old["torchvision"], "Reconstruction group", rebuild)
+        if rebuild:
+            print("Archive metadata verified. Historical predictions excluded. Use a fresh matched A0.")
+        else:
+            print("A0 predictions NOT verified. Archive requires", old["torch"], old["torchvision"])
     else:
         require(
             old == expected,

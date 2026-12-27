@@ -1,11 +1,14 @@
 """Retain the clean trainer's optimization, tie, early stopping and RNG semantics."""
 
 import math
+from itertools import islice
 from time import perf_counter as clock
 
+import numpy as np
 import torch
 
-from sanvia.evaluation.evaluator import evaluate
+from sanvia.evaluation.evaluator import NUM_CLASSES, batch_to_device, evaluate
+from sanvia.evaluation.metrics import compute_task_metrics
 from sanvia.models.multitask_model import build_model
 from sanvia.stage2.export import load_export, verify_head_initialization, verify_initialization
 from sanvia.stage2.references import validate_predictions
@@ -16,6 +19,7 @@ from sanvia.training.losses import MultiTaskLoss
 from sanvia.utils.io import load_json, save_json, sha256_file
 from sanvia.utils.seed import set_global_seed
 
+from .precision import make_scaler, protect_attention, update
 from .trainability import inventory
 
 
@@ -39,8 +43,52 @@ class MatchedTrainer(TargetTrainer):
         self.observed = []
         self.detail = inventory(self.model)
         self.detail["rates"] = [g["lr"] for g in self.optimizer.param_groups]
-        result = super()._train_epoch()
+        result = self._mixed_epoch() if self.amp else super()._train_epoch()
         self.train_s = clock() - self.started
+        return result
+
+    def _mixed_epoch(self):
+        """Keep the historical per-microbatch reduction and partial final window."""
+        self.model.train()
+        batches = iter(self.train_loader)
+        store = {task: [] for task in NUM_CLASSES}
+        total = items = updates = retries = 0
+
+        def backward():
+            rows = []
+            for b in window:
+                with torch.autocast(self.device.type, dtype=torch.float16):
+                    logits = self.model(b["images"], b.get("age"))
+                out = {task: value.float() for task, value in logits.items()}
+                loss, _ = self.criterion(out, b)
+                self.scaler.scale(loss / self.accum).backward()
+                rows.append((loss.detach(), {k: v.detach().argmax(1) for k, v in out.items()}))
+            return rows
+
+        while raw := list(islice(batches, self.accum)):
+            window = [batch_to_device(b, self.device) for b in raw]
+            rows, _, skipped = update(self.model, self.optimizer, self.scaler, self.t["gradient_clip_norm"], backward)
+            if self.scheduler is not None:
+                self.scheduler.step()
+            updates += 1
+            retries += skipped
+            for b, (loss, pred) in zip(window, rows):
+                n = len(b["images"])
+                total += float(loss) * n
+                items += n
+                for task in NUM_CLASSES:
+                    mask = b[task + "_mask"].bool()
+                    store[task].append(torch.stack((b[task][mask], pred[task][mask])).cpu())
+            del window
+        require(updates == math.ceil(len(self.train_loader) / self.accum), "Incomplete FP16 target epoch")
+        result = dict(train_loss=total / items, updates=updates, overflow_retries=retries, loss_scale=self.scaler.get_scale())
+        scores = []
+        for task, width in NUM_CLASSES.items():
+            y, pred = torch.cat(store[task], dim=1).numpy()
+            score = compute_task_metrics(y, pred, np.eye(width)[pred] if len(pred) else np.zeros((0, width)), width)["macro_f1"]
+            result["train_macro_f1_" + task] = score
+            scores.append(score)
+        result["train_macro_f1_mean"] = float(np.mean(scores))
         return result
 
     def _restore(self, ckpt):
@@ -49,6 +97,11 @@ class MatchedTrainer(TargetTrainer):
             "Bad target journal",
         )
         state = ckpt["state"]
+        if self.amp:
+            require(
+                state["scaler_state_dict"] and state["successful_updates"] == sum(r["updates"] for r in state["history"]),
+                "Invalid FP16 target cursor",
+            )
         save_checkpoint(self.best_path, state.pop("best_model"))
         return super()._restore(state)
 
@@ -77,7 +130,10 @@ class MatchedTrainer(TargetTrainer):
         if improved:
             save_checkpoint(self.best_path, {k: payload[k] for k in ("model_state_dict", "epoch", "best_score")})
         payload.update(
-            best_model=load_checkpoint(self.best_path), successful_updates=e * math.ceil(len(self.train_loader) / self.accum)
+            best_model=load_checkpoint(self.best_path),
+            successful_updates=sum(r["updates"] for r in self.history)
+            if self.amp
+            else e * math.ceil(len(self.train_loader) / self.accum),
         )
         times = self.run.commit("target", e, payload, ["best"] if improved else [])
         self.run.update(
@@ -108,6 +164,8 @@ class MatchedTrainer(TargetTrainer):
                     "peak_gpu_mb",
                 )
             },
+            "overflow retries",
+            rec.get("overflow_retries", 0),
             "parameters",
             self.detail["model_trainable"],
             "best",
@@ -128,6 +186,9 @@ def fit_target(run, snapshot, spec, source, device, loaders, interrupt=None):
     ident = run.identity
     td, cfg = snapshot.data, snapshot.config
     t = cfg["training"]
+    amp = ident.get("precision", "fp32") == "fp16"
+    require(t["amp"] == amp, "Target precision mismatch")
+    require(not amp or device.type == "cuda" or ident["scope"] == "synthetic", "FP16 requires CUDA")
     require((source is None) == (ident["strategy"] == "A0"), "Encoder required only for adaptation")
     if source:
         meta = load_json(source.with_name("encoder_metadata.json"))
@@ -139,6 +200,7 @@ def fit_target(run, snapshot, spec, source, device, loaders, interrupt=None):
     model = build_model(spec, t, td.age_enabled, pretrained=ident["scope"] != "synthetic")
     require(verify_initialization(model.backbone, ident, run.root.parent) == ident["imagenet"], "Target ImageNet mismatch")
     verify_head_initialization(model, run.root.parent)
+    protect_attention(model, amp)
     if source:
         load_export(source, spec, model.backbone)
     folder = run.root / "target"
@@ -159,6 +221,9 @@ def fit_target(run, snapshot, spec, source, device, loaders, interrupt=None):
     )
     trainer = MatchedTrainer(model, cfg, train, val, criterion, device, folder, ckid)
     trainer.run, trainer.interrupt = run, interrupt
+    if amp:
+        trainer.amp = True
+        trainer.scaler = make_scaler(device, True)
     ck = run.restore("target")
     if ck:
         trainer.last_path = folder / f"state-{ck['step']}.pt"
@@ -169,11 +234,11 @@ def fit_target(run, snapshot, spec, source, device, loaders, interrupt=None):
     result = trainer.fit(resume=True)
     hook.remove()
     with torch.inference_mode():
-        metrics = evaluate(model, val, criterion, device, False, include_probabilities=True)
+        metrics = evaluate(model, val, criterion, device, amp, include_probabilities=True)
         # Same unaugmented evaluation on the best classifier, after selection.
         clean, _ = loaders(td, spec, cfg)
         clean.dataset.aug = None
-        training = evaluate(model, clean, criterion, device, False)
+        training = evaluate(model, clean, criterion, device, amp)
     require(math.isclose(metrics["selection_score"], result["best_score"], abs_tol=1e-8), "Replay mismatch")
     preds = metrics.pop("predictions").merge(td.val_df[["sample_id", "study_id"]], on="sample_id", validate="one_to_one")
     preds.to_csv(folder / "predictions.csv", index=False)
