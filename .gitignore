@@ -73,3 +73,8 @@ sanvia_clean_work/
 stage3_handoff/
 SANVIA_Transfer_Work/
 *.private.yaml
+
+# Private Stage 2B states and write-in-progress files
+SANVIA_Stage2B/
+SANVIA_Stage2B_Private/
+*.partial

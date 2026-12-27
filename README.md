@@ -1,3 +1,15 @@
+# SANVIA · Stage 2B adaptation comparison
+
+Start with [the Stage 2B notebook](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage2b-adaptation-comparison/notebooks/Sanvia_Stage2B_Adaptation_Comparison.ipynb) in **CHECK**. Leave training and backup disabled. Use a private session and the previously approved Drive. The official VinDr test remains locked.
+
+[Colab guide](docs/STAGE2B_COLAB_GUIDE.md) · [Protocol and counts](docs/STAGE2B_EXPERIMENTS.md) · [Methodology](docs/STAGE2B_METHODOLOGY.md) · [Recovery](docs/STAGE2B_RECOVERY.md) · [Performance](docs/STAGE2B_PERFORMANCE.md)
+
+This branch screens ConvNeXt-Tiny at seed 42 against an authenticated ImageNet reference. Four fresh methods each have 600 successful source updates. Confirmation on other backbones requires a verified winner and a separate start. No private evidence or real Stage 2B result is published here.
+
+All workflows below describe their historical revisions. Use the entry point above for Stage 2B.
+
+---
+
 # SANVIA · Unified research notebook
 
 **ConvNeXt-Tiny, Swin-V2-T and ResNet50 at seed 42.** Open the [unified Colab notebook](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage2-clean-three-backbones/notebooks/Sanvia_Stage2_Clean_Transfer.ipynb) in CHECK mode. The notebook reads the existing Stage 1 ranking, runs individual Stage 2 checks or approved training, and downloads the Stage 3 handoff. Keep executed copies private. Read the [experiment registry and model recovery guide](docs/clean_transfer.md) and [project status](docs/PROJECT_STATUS.md). Training requires separate approval.
