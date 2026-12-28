@@ -1,3 +1,15 @@
+# SANVIA · Stage 3
+
+[Open Stage 3 in Google Colab](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage3-sanvia-architecture/notebooks/Sanvia_Stage3_Architecture.ipynb) · [دليل التشغيل](docs/STAGE3_COLAB_GUIDE.md) · [Verification ledger](docs/STAGE3_IMPLEMENTATION_STATUS.md)
+
+Start with **CHECK** in a private runtime. The paired CC/MLO study uses only reviewed VinDr development data. P0 is the first matched reference. Never approve lesion supervision from numeric round trips alone. No Stage 3 real training result is reported here.
+
+[Methodology and historical evidence](docs/STAGE3_METHODOLOGY.md) · [Experiment registry](docs/STAGE3_EXPERIMENTS.md) · [Compute](docs/STAGE3_PERFORMANCE.md) · [Recovery and privacy](docs/STAGE3_RECOVERY.md)
+
+The remainder documents the parent workflow for provenance. Its adaptation instructions do not apply to Stage 3.
+
+---
+
 # SANVIA · Stage 2B adaptation comparison
 
 Start with [the Stage 2B notebook](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage2b-adaptation-comparison/notebooks/Sanvia_Stage2B_Adaptation_Comparison.ipynb) in **CHECK**. Leave training and backup disabled. Use a private session and the previously approved Drive. The official VinDr test remains locked.

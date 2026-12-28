@@ -1,7 +1,6 @@
 import pytest
 import torch
 
-from conftest import Tiny
 from sanvia.stage3.checkpointing import Journal, completed, select
 from sanvia.stage3.dataset import loader
 from sanvia.stage3.engine import Engine, phase, windows
@@ -10,6 +9,8 @@ from sanvia.stage3.profiling import benchmark
 from sanvia.stage3.screening import extract
 from sanvia.stage3.training import fit
 from sanvia.utils.seed import set_global_seed
+
+from .conftest import Tiny
 
 CPU = torch.device("cpu")
 

@@ -1,13 +1,14 @@
 import pytest
 import torch
 
-from conftest import Tiny
 from sanvia.stage3.backbones import Encoder
 from sanvia.stage3.dataset import collate
 from sanvia.stage3.engine import phase, predict
 from sanvia.stage3.localization import localization, patches
 from sanvia.stage3.losses import denominators, loss, ordinal
 from sanvia.stage3.models import build_model
+
+from .conftest import Tiny
 
 
 @pytest.mark.parametrize("name,opts", [("P2", {}), ("P3", {}), ("H3", {}), ("P4", {"advanced": "H3", "local_advanced": True})])
