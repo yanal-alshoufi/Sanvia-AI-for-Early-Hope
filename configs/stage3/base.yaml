@@ -1,0 +1,31 @@
+schema: sanvia-3-v1
+resolution: 384
+margin: 0.05
+orient: false
+window: null
+clahe: false
+patch: 256
+topk: 1
+nms: 0.3
+physical: 4
+effective: 16
+workers: 2
+prefetch: 2
+channels_last: false
+epochs: 14
+head_lr: 0.0003
+encoder_lr: 0.00001
+decay: 0.0001
+clip: 1.0
+patience: 4
+backup_interval: 2
+ordinal_weight: 0.1
+localization_weight: 0.2
+benchmark_batches: 30
+precision: auto
+promotion:
+  gain: 0.01
+  specificity_drop: 0.02
+  density_drop: 0.02
+  review_sensitivity: 0.05
+  max_cost_ratio: 3.0

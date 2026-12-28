@@ -1,0 +1,383 @@
+"""One explicit experiment at a time. No source-training entry point."""
+
+import subprocess
+from pathlib import Path
+from time import perf_counter
+
+import matplotlib.pyplot as plt
+import numpy as np
+import timm
+import torch
+import torchvision
+from filelock import FileLock
+
+from sanvia.clean_stage1.protocol import source_digest
+from sanvia.stage2.stage1_artifacts import require
+from sanvia.training.checkpointing import save_checkpoint
+from sanvia.utils.io import load_json, save_json, sha256_file, to_jsonable
+from sanvia.utils.seed import set_global_seed
+
+from .analysis import compare, comparison, records, table
+from .annotations import annotations
+from .checkpointing import Journal, completed
+from .config import FULL, MODES, ROOT, SCREEN, digest
+from .dataset import Pairs, build, loader
+from .engine import Engine, amp_type
+from .integrity import reviewed
+from .models import build_model
+from .profiling import benchmark, hardware, space
+from .reporting import attention_plot, preview
+from .screening import screen_cache
+from .training import fit
+
+
+def validate_mode(mode, experiments, seed, approved, backup, private_ok, confirm, final):
+    require(
+        mode in MODES
+        and experiments
+        and len(set(experiments)) == len(experiments)
+        and all(n in FULL + SCREEN for n in experiments),
+        "Invalid mode or selection",
+    )
+    if mode in ("TRAIN", "CONFIRM", "SCREEN"):
+        require(approved and (not backup or private_ok), "Explicit approval required")
+        require(all((n in SCREEN) == (mode == "SCREEN") for n in experiments), "Use SCREEN for heads and TRAIN for full fits")
+        if mode == "CONFIRM":
+            require(
+                confirm and final in FULL[1:] and seed in (123, 2026) and set(experiments) <= {"P0", final},
+                "Confirmation requires P0 or selected candidate and one additional seed",
+            )
+        else:
+            require(seed == 42, "Only confirmation may use additional seeds")
+
+
+def show(obj):
+    try:
+        from IPython.display import display
+
+        display(obj)
+    except ImportError:
+        print(obj)
+
+
+class Workflow:
+    def __init__(self, drive, local, protocol="primary", projection="stretch", flip_side=None):
+        self.drive = Path(drive)
+        self.local = Path(local)
+        self.local.mkdir(parents=True, exist_ok=True)
+        self.output = self.drive / "SANVIA_Stage3_Results"
+        self.output.mkdir(exist_ok=True)
+        require(
+            self.output.resolve() == self.output.absolute() and not self.local.resolve().is_relative_to(self.drive.resolve()),
+            "Use a private local runtime cache",
+        )
+        self.code = source_digest(ROOT)
+        self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        self.td = reviewed(self.drive)
+        self.boxes, self.audit = annotations(self.td, projection, flip_side)
+        self.protocol = digest([protocol, self.td.dataset_manifest_hash, self.td.split_id, self.code, self.audit["fingerprint"]])
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        save_json(
+            dict(
+                protocol=self.protocol,
+                commit=self.commit,
+                code=self.code,
+                official_test_used=False,
+                projection=projection,
+                flip=flip_side,
+                retained=self.td.extras["protocol"]["retained"],
+                annotations=self.audit,
+            ),
+            self.output / "protocol" / self.protocol / "inventory.json",
+        )
+        self.index = {}
+        self.refresh()
+
+    def refresh(self):
+        self.runs = records(self.output, self.local, self.protocol)
+        df = table(self.runs)
+        if len(df):
+            dest = self.output / "comparisons" / self.protocol
+            dest.mkdir(exist_ok=True, parents=True)
+            df.to_csv(dest / "comparison.csv", index=False)
+        return df
+
+    def check(self):
+        print("Official test locked. Metadata replay only.", self.td.extras["protocol"]["retained"])
+        for frame in (self.td.train_df, self.td.val_df):
+            print(
+                frame.final_split.iloc[0],
+                {t: frame.loc[frame[t + "_valid"], t + "_original"].value_counts().to_dict() for t in ("birads", "density")},
+            )
+        show(self.audit)
+        show(self.refresh())
+
+    def stage(self, c, small=False):
+        from .dataset import key
+
+        cache = key(self.td, c, self.code)
+        k = (cache, c["local"])
+        if small or k not in self.index:
+            result = build(self.td, c, self.local / "gray", self.code, self.boxes, small)
+            if small:
+                return result
+            self.index[k] = result
+        return self.index[k]
+
+    def audit_images(self, c, full):
+        preview_index, _, rows = self.stage(c, True)
+        fig = preview(rows, preview_index, self.boxes, self.td.extras["protocol"]["preprocessing"])
+        show(fig)
+        plt.close(fig)
+        if full:
+            index, audit, _ = self.stage(c)
+            token = digest([self.protocol, audit])
+            report = dict(audit, alignment_token=token, annotations=self.audit)
+            save_json(report, self.output / "audits" / self.protocol / (token + ".json"))
+            save_json(
+                dict(png=index, annotation_to_png=self.td.extras["projections"]), self.local / "geometry" / (token + ".json")
+            )
+            show(report)
+            return token
+
+    def datasets(self, c, alignment):
+        index, audit, _ = self.stage(c)
+        token = digest([self.protocol, audit])
+        approved = alignment == token and (self.output / "audits" / self.protocol / (token + ".json")).is_file()
+        if c["supervise"]:
+            require(
+                approved
+                and all(
+                    self.audit["coverage"][split + "/" + v].get("localized", 0) > 0
+                    for split in ("train", "validation")
+                    for v in ("CC", "MLO")
+                )
+                and not audit["lost_or_clipped"]
+                and not self.audit["counts"].get("lost_projection"),
+                "Blocked localization. Run AUDIT on this configuration, review native geometry and transformed boxes, and supply the matching alignment token.",
+            )
+        boxes = self.boxes if approved else {}
+        return [Pairs(self.td, p, index, c, boxes) for p in ("train", "validation")], audit["cache"]
+
+    def gate(self, c, final, reason):
+        n = c["name"]
+
+        def passed(name, ref):
+            require((name, 42) in self.runs and (ref, 42) in self.runs, "Missing matched evidence")
+            decision = comparison(self.runs[name, 42], self.runs[ref, 42])
+            require(decision["decision"] == "PROMOTE" or (decision["decision"] == "REVIEW" and reason.strip()), str(decision))
+
+        if c["seed"] != 42:
+            passed(final, "P0")
+            for key in (
+                "encoder",
+                "second",
+                "local",
+                "crop",
+                "supervise",
+                "cross",
+                "ordinal",
+                "resolution",
+                "physical",
+                "effective",
+            ):
+                require(self.runs[n, 42]["config"][key] == c[key], "Confirmation configuration changed")
+            prior = {k for k, s in self.runs if s != 42}
+            require(prior <= {"P0", final}, "Only one final candidate allowed")
+        if n == "P3":
+            require(("P2", 42) in self.runs, "P3 requires P2")
+            if not reason.strip():
+                passed("P2", "P1" if c["crop"] else "P0")
+            p2 = self.runs["P2", 42]["config"]
+            require(all(c[k] == p2[k] for k in c if k not in ("name", "arm", "supervise", "seed")), "P3 must match P2")
+        if n == "P4":
+            require(reason.strip(), "Record promotion rationale")
+            arm = c["arm"]
+            passed(arm, "H2" if arm == "H3" else c["encoder"] if arm in ("L1", "X1") else "F0")
+            screened = self.runs[arm, 42]["config"]
+            if arm in ("H2", "H3"):
+                for single in (c["encoder"], c["second"]):
+                    passed(arm, single)
+            require(
+                all(screened[k] == c[k] for k in ("encoder", "second", "cross", "ordinal", "crop")),
+                "P4 must match screened choice",
+            )
+        if n == "H3":
+            require(("H2", 42) in self.runs and reason.strip(), "Review H2 first and justify H3")
+
+    def run(
+        self,
+        c,
+        *,
+        mode,
+        approval=False,
+        backup=False,
+        backup_ok=False,
+        skip=True,
+        resume=True,
+        alignment="",
+        rate=None,
+        feature_cache=True,
+        final=None,
+        reason="",
+        confirm=False,
+        allow_hybrid=False,
+        allow_base=False,
+        allow_high=False,
+    ):
+        validate_mode(mode, [c["name"]], c["seed"], approval, backup, backup_ok, confirm, final)
+        require(mode in ("TRAIN", "SCREEN", "CONFIRM", "BENCHMARK"), "Use explicit training or benchmark mode")
+        require(
+            c["official_test_used"] is False
+            and (not c["second"] or allow_hybrid)
+            and (allow_base or "F4" not in (c["encoder"], c["second"]))
+            and (c["resolution"] == 384 or allow_high),
+            "Advanced feature disabled",
+        )
+        require(rate is None or rate > 0, "Invalid cost rate")
+        if mode != "BENCHMARK":
+            self.gate(c, final, reason)
+            previous = self.runs.get((c["name"], c["seed"]))
+            if previous:
+                require(
+                    previous["config"] == c and skip and completed(previous["path"], previous["identity"]),
+                    "Existing result. Check config or use another protocol",
+                )
+                return "SKIPPED"
+        require(self.device.type == "cuda", "Use a CUDA runtime for real experiments")
+        set_global_seed(c["seed"])
+        start = perf_counter()
+        print(hardware(self.local), "Estimated cache bytes", space(self.td, c))
+        if c["supervise"]:
+            require(
+                alignment and (self.output / "audits" / self.protocol / (alignment + ".json")).exists(),
+                "Run AUDIT and verify alignment before benchmarking or training with boxes",
+            )
+        datasets, cache = self.datasets(c, alignment)
+        staging = perf_counter() - start
+        model = build_model(c, self.td)
+        require(all(net.info["pretrained"] for net in model.encoders), "No random benchmark")
+        model.to(self.device)
+        if c["channels_last"]:
+            model.to(memory_format=torch.channels_last)
+        requested = c["physical"]
+        features, attempts = (
+            screen_cache(model, datasets, self.local / "features", cache, c, self.device, feature_cache)
+            if c["screen"]
+            else ([], [])
+        )
+        report = benchmark(model, self.td, datasets, c, self.device, self.local, rate)
+        report.update(
+            feature_batch_attempts=attempts, extraction=features, staging_s=staging, preflight_wall_s=perf_counter() - start
+        )
+        report["initial_total_s"] = report["experiment_s"] + report["preflight_wall_s"]
+        report["initial_units"] = report["initial_total_s"] * rate / 3600 if rate else None
+        config = to_jsonable(c)
+        identity = to_jsonable(
+            dict(
+                config=config,
+                config_hash=digest(config),
+                protocol=self.protocol,
+                code=self.code,
+                commit=self.commit,
+                manifest=self.td.dataset_manifest_hash,
+                split=self.td.split_id,
+                cache=cache,
+                initialization=[net.info for net in model.encoders],
+                gpu=torch.cuda.get_device_name(),
+                precision=str(amp_type(c, self.device)),
+                versions=[str(torch.__version__), torchvision.__version__, timm.__version__, np.__version__],
+                official_test_used=False,
+                reason=reason,
+                alignment=alignment if c["local"] else "",
+            )
+        )
+        key = digest(identity)
+        save_json(dict(report, identity=identity), self.output / "benchmarks" / self.protocol / (key + ".json"))
+        show(report)
+        if mode == "BENCHMARK":
+            return report
+        require(
+            requested == c["physical"], "OOM preflight recovered. Set the displayed physical size explicitly before training."
+        )
+        rel = Path("screening" if c["screen"] else "experiments") / c["name"] / str(c["seed"]) / key
+        with FileLock(self.output / "protocol" / self.protocol / ".lock", timeout=0):
+            self.refresh()
+            self.gate(c, final, reason)
+            for record in (self.output / rel.parent).glob("*/identity.json"):
+                old = load_json(record)
+                require(
+                    old["protocol"] != self.protocol or old == identity,
+                    "Incompatible existing run. Restore exact settings or choose a new protocol.",
+                )
+            set_global_seed(c["seed"])
+            result = fit(
+                model,
+                self.td,
+                datasets,
+                c,
+                self.device,
+                identity,
+                self.local / rel,
+                self.output / rel,
+                backup=backup,
+                resume=resume,
+                skip=skip,
+                rate=rate,
+                profile=report,
+            )
+        show(self.refresh())
+        return result
+
+    def analyze(self, calibrate=False):
+        show(self.refresh())
+        dest = self.output / "comparisons" / self.protocol
+        result = compare(self.runs, dest, calibrate)
+        show(result["decisions"])
+        return result
+
+    def export(self, name, seed, selection="birads", alignment=""):
+        require(selection in ("birads", "density", "overall") and name in FULL, "Select a full model and a checkpoint")
+        run = self.runs[name, seed]
+        c, identity = run["config"], run["identity"]
+        require(completed(run["path"], identity), "Incomplete run")
+        j = Journal(run["private"], identity, run["path"] if load_json(run["path"] / "complete.json")["weights"] else None)
+        require(j.slots, "Weights were local only and are no longer available")
+        state = j.load("best_" + selection)
+        model = build_model(c, self.td)
+        model.load_state_dict(state["model"])
+        model.to(self.device)
+        if c["channels_last"]:
+            model.to(memory_format=torch.channels_last)
+        datasets, _ = self.datasets(c, alignment or identity["alignment"])
+        engine = Engine(model, c, self.td, self.device)
+        m, _ = engine.validate(loader(datasets[1], c, False))
+        from .evaluation import flat
+
+        require(
+            abs(flat(m)[selection] - state["best"][selection]["value"]) < 1e-6,
+            "Reload validation failed. Check hardware and precision.",
+        )
+        if c["local"]:
+            fig = attention_plot(datasets[1], model, self.device)
+            show(fig)
+            plt.close(fig)
+        dest = self.local / "final_model" / digest(identity)
+        path = dest / ("best_" + selection + ".pt")
+        save_checkpoint(
+            path,
+            dict(
+                model=model.state_dict(),
+                identity=identity,
+                epoch=state["epoch"],
+                preprocessing=self.td.extras["protocol"]["preprocessing"],
+                fitted=self.td.extras["protocol"]["fitted"],
+                official_test_used=False,
+            ),
+        )
+        save_json(
+            dict(metrics=m, sha256=sha256_file(path), selection=selection, epoch=state["epoch"], official_test_used=False),
+            path.with_suffix(".json"),
+        )
+        show(flat(m))
+        return path

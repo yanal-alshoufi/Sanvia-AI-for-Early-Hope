@@ -78,3 +78,19 @@ SANVIA_Transfer_Work/
 SANVIA_Stage2B/
 SANVIA_Stage2B_Private/
 *.partial
+
+# Never publish private Stage 3 evidence, local caches or executed notebooks
+SANVIA_Stage3_Results/
+SANVIA_Stage3_Work/
+**/private/
+*.pt
+*.pth
+*.npy
+*.safetensors
+*.png
+*.parquet
+*.env
+*credentials*.json
+*token*.json
+*manifest*.json
+*.executed.ipynb

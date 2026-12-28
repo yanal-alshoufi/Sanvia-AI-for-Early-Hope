@@ -1,0 +1,62 @@
+from pathlib import Path
+
+import yaml
+
+from sanvia.stage2.stage1_artifacts import require
+from sanvia.utils.config import config_hash
+
+ROOT = Path(__file__).resolve().parents[3]
+FULL = ("P0", "P1", "P2", "P3", "P4")
+CNN = ("F0", "F1", "F4")
+SWIN = ("F2", "F3")
+SCREEN = (*CNN, *SWIN, "H0", "H1", "H2", "H3", "L0", "L1", "X1")
+MODES = ("CHECK", "AUDIT", "PREPROCESS", "BENCHMARK", "TRAIN", "SCREEN", "COMPARE", "CONFIRM", "EXPORT")
+
+
+def digest(data):
+    return config_hash(data, 64)
+
+
+def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, local_advanced=False, **changes):
+    c = yaml.safe_load((ROOT / "configs/stage3/base.yaml").read_text())
+    require(set(changes) <= set(c), "Unknown protocol options")
+    c.update(changes)
+    require(name in FULL + SCREEN and accepted in ("P0", "P1") and cnn in CNN and swin in SWIN, "Invalid experiment or family")
+    require(seed in (42, 123, 2026) and (seed == 42 or name in FULL), "Invalid seed")
+    require(
+        c["resolution"] in (384, 512, 768) and 0 < c["physical"] <= c["effective"] and c["effective"] % c["physical"] == 0,
+        "Invalid resolution or batch",
+    )
+    require(
+        c["topk"] >= 1
+        and c["patch"] >= 32
+        and 0 <= c["margin"] <= 0.5
+        and c["backup_interval"] >= 1
+        and c["precision"] in ("auto", "fp32", "bf16", "fp16"),
+        "Invalid training options",
+    )
+    if name == "P4":
+        require(advanced in ("F1", "F2", "F3", "F4", "H2", "H3", "L1", "X1"), "Choose one screened P4 modification")
+    name = {"H0": cnn, "H1": swin, "L0": cnn}.get(name, name)
+    arm = advanced if name == "P4" else name
+    screen = name in SCREEN
+    hybrid = arm in ("H2", "H3")
+    local = name in ("P2", "P3") or (name == "P4" and local_advanced)
+    encoder = swin if hybrid else arm if arm in CNN + SWIN else cnn if arm in ("L1", "X1") else "F0"
+    c.update(
+        name=name,
+        arm=arm,
+        seed=seed,
+        screen=screen,
+        encoder=encoder,
+        second=cnn if hybrid else None,
+        cross=arm in ("H3", "X1"),
+        ordinal=arm == "L1",
+        local=local,
+        supervise=local and name != "P3",
+        crop=name == "P1" or (name != "P0" and accepted == "P1"),
+        official_test_used=False,
+    )
+    if screen:
+        c["epochs"] = 5
+    return c
