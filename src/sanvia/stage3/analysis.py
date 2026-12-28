@@ -5,7 +5,7 @@ import pandas as pd
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.utils.io import load_json, save_json, sha256_file
 
-from .config import CNN, FULL, digest
+from .config import CNN, FULL, SHORT, digest
 from .evaluation import contrasts, evaluate, flat, promote, seed_table
 
 
@@ -83,6 +83,8 @@ def comparison(x, y):
         require(x["config"][k] == y["config"][k], f"Unmatched {k}")
     if x["name"] in FULL and y["name"] in FULL and {x["name"], y["name"]} <= set(("P0", "P1", "P2", "P3")):
         require(x["identity"]["initialization"] == y["identity"]["initialization"], "Different initial weights")
+    if x["name"] in SHORT or (x["config"]["screen"] and y["config"]["screen"]):
+        require(x["config"]["crop"] == y["config"]["crop"], "Unmatched crop policy")
     return promote(x, y, x["config"]["promotion"], x["seconds"] / y["seconds"])
 
 
@@ -93,7 +95,10 @@ def table(runs):
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows).sort_values(["seed", "birads", "seconds"], ascending=[True, False, True])
-    df["family"] = ["full" if n in FULL else "CNN" if n in CNN else "Swin" if n in ("F2", "F3") else "head" for n in df.name]
+    df["family"] = [
+        "full" if n in FULL else "short" if n in SHORT else "CNN" if n in CNN else "Swin" if n in ("F2", "F3") else "head"
+        for n in df.name
+    ]
     df["rank"] = df.groupby(["seed", "family"]).cumcount() + 1
     return df
 
@@ -114,7 +119,9 @@ def compare(runs, dest, calibrate=False):
     for (n, seed), r in runs.items():
         if calibrate and r["prediction"]:
             calibration[f"{n}-{seed}"] = evaluate(read_pred(r), True)["threshold_oof"]
-        refs = ["P0"] if n in FULL else ["F0"]
+        refs = ["P0"] if n in FULL else ["S0"] if n in SHORT else ["F0"]
+        if n in ("F3", "F4"):
+            refs.append("F2" if n == "F3" else "F1")
         c = r["config"]
         if c["crop"] and n in ("P2", "P3", "P4"):
             refs.append("P1")

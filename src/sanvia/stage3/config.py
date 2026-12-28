@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[3]
 FULL = ("P0", "P1", "P2", "P3", "P4")
 CNN = ("F0", "F1", "F4")
 SWIN = ("F2", "F3")
-SCREEN = (*CNN, *SWIN, "H0", "H1", "H2", "H3", "L0", "L1", "X1")
+SHORT = ("S0", "S1", "S2", "S3", "S4")
+SCREEN = (*SHORT, *CNN, *SWIN, "H0", "H1", "H2", "H3", "L0", "L1", "X1")
 MODES = ("CHECK", "AUDIT", "PREPROCESS", "BENCHMARK", "TRAIN", "SCREEN", "COMPARE", "CONFIRM", "EXPORT")
 
 
@@ -39,7 +40,9 @@ def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, lo
         require(advanced in ("F1", "F2", "F3", "F4", "H2", "H3", "L1", "X1"), "Choose one screened P4 modification")
     name = {"H0": cnn, "H1": swin, "L0": cnn}.get(name, name)
     arm = advanced if name == "P4" else name
-    screen = name in SCREEN
+    if name in SHORT:
+        arm = "F" + name[1]
+    screen = name in SCREEN and name not in SHORT
     hybrid = arm in ("H2", "H3")
     local = name in ("P2", "P3") or (name == "P4" and local_advanced)
     encoder = swin if hybrid else arm if arm in CNN + SWIN else cnn if arm in ("L1", "X1") else "F0"
@@ -57,6 +60,6 @@ def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, lo
         crop=name == "P1" or (name != "P0" and accepted == "P1"),
         official_test_used=False,
     )
-    if screen:
+    if name in SCREEN:
         c["epochs"] = 5
     return c

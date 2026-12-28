@@ -88,3 +88,10 @@ def test_safe_notebook(monkeypatch):
             assert not cell.outputs
             exec(cell.source, env)
     assert env["MODE"] == "CHECK" and not env["START_TRAINING"] and env["workflow"] is None
+
+
+def test_short_followup():
+    c = plan("S2")
+    assert c["epochs"] == 5 and not c["screen"] and c["encoder"] == "F2"
+    assert plan("F2")["screen"]
+    validate_mode("SCREEN", ["S2"], 42, True, False, False, False, None)

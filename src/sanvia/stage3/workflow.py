@@ -20,7 +20,7 @@ from sanvia.utils.seed import set_global_seed
 from .analysis import compare, comparison, records, table
 from .annotations import annotations
 from .checkpointing import Journal, completed
-from .config import FULL, MODES, ROOT, SCREEN, digest
+from .config import FULL, MODES, ROOT, SCREEN, SHORT, digest
 from .dataset import Pairs, build, loader
 from .engine import Engine, amp_type
 from .integrity import reviewed
@@ -169,21 +169,27 @@ class Workflow:
 
         if c["seed"] != 42:
             passed(final, "P0")
-            for key in (
-                "encoder",
-                "second",
-                "local",
-                "crop",
-                "supervise",
-                "cross",
-                "ordinal",
-                "resolution",
-                "physical",
-                "effective",
-            ):
-                require(self.runs[n, 42]["config"][key] == c[key], "Confirmation configuration changed")
+            require(
+                all(self.runs[n, 42]["config"][key] == c[key] for key in c if key != "seed"), "Confirmation configuration changed"
+            )
             prior = {k for k, s in self.runs if s != 42}
             require(prior <= {"P0", final}, "Only one final candidate allowed")
+        if n in SHORT:
+            arm = c["encoder"]
+            require(
+                reason.strip() and ("F0", 42) in self.runs and (arm, 42) in self.runs,
+                "Short fit needs a frozen comparison and rationale",
+            )
+            prior = {k for k, _ in self.runs if k in SHORT and k != "S0"}
+            require(n == "S0" or prior <= {n}, "Only one short challenger is allowed")
+            ref = self.runs["F0", 42]
+            trial = self.runs[arm, 42]
+            comparison(trial, ref)
+            require(trial["config"]["crop"] == c["crop"], "Use the same preprocessing for short fits")
+            require(
+                trial["birads"] >= ref["birads"] - 0.01 or any(trial[k] > ref[k] for k in ("recall3", "recall4", "sensitivity")),
+                "No reason to retain this frozen candidate",
+            )
         if n == "P3":
             require(("P2", 42) in self.runs, "P3 requires P2")
             if not reason.strip():
@@ -193,7 +199,10 @@ class Workflow:
         if n == "P4":
             require(reason.strip(), "Record promotion rationale")
             arm = c["arm"]
-            passed(arm, "H2" if arm == "H3" else c["encoder"] if arm in ("L1", "X1") else "F0")
+            if arm.startswith("F") and ("S" + arm[1], 42) in self.runs:
+                passed("S" + arm[1], "S0")
+            else:
+                passed(arm, "H2" if arm == "H3" else c["encoder"] if arm in ("L1", "X1") else "F0")
             screened = self.runs[arm, 42]["config"]
             if arm in ("H2", "H3"):
                 for single in (c["encoder"], c["second"]):
@@ -300,10 +309,16 @@ class Workflow:
         require(
             requested == c["physical"], "OOM preflight recovered. Set the displayed physical size explicitly before training."
         )
-        rel = Path("screening" if c["screen"] else "experiments") / c["name"] / str(c["seed"]) / key
+        rel = Path("screening" if c["name"] in SCREEN else "experiments") / c["name"] / str(c["seed"]) / key
         with FileLock(self.output / "protocol" / self.protocol / ".lock", timeout=0):
             self.refresh()
             self.gate(c, final, reason)
+            if c["seed"] != 42:
+                original = self.runs[c["name"], 42]["identity"]
+                require(
+                    all(identity[k] == original[k] for k in ("initialization", "gpu", "precision", "versions", "cache")),
+                    "Confirmation hardware, weights or preprocessing changed",
+                )
             for record in (self.output / rel.parent).glob("*/identity.json"):
                 old = load_json(record)
                 require(

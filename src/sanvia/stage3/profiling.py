@@ -38,7 +38,7 @@ def sync(device):
 
 
 def probe(model, td, datasets, c, device):
-    phase(model, c, 6)
+    phase(model, c, min(6, c["epochs"]))
     engine = Engine(model, c, td, device)
     train, val = [loader(ds, c, False) for ds in datasets]
     if device.type == "cuda":

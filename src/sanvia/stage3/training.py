@@ -124,7 +124,7 @@ def fit(
                 rng=capture_rng_state(),
                 sampler=dict(next_seed=c["seed"] + epoch + 1, epoch_boundary=True),
             )
-            durable = backup and (done or epoch % c["backup_interval"] == 0)
+            durable = backup and (epoch == 1 or done or epoch % c["backup_interval"] == 0)
             j.commit(state, labels, durable)
             elapsed = sum(r["seconds"] for r in history)
             progress = dict(
@@ -147,6 +147,23 @@ def fit(
                 )
             if interrupt == epoch:
                 raise InterruptedError("Simulated disconnect")
+        # Regenerate aggregate progress if the VM stopped immediately after the final journal write.
+        for folder in (root, archive):
+            pd.DataFrame(history).to_csv(folder / "history.csv", index=False)
+            save_json(
+                dict(
+                    epoch=len(history),
+                    best=best,
+                    stale=stale,
+                    checkpoint="saved",
+                    backup="synced" if backup else "local only",
+                    elapsed_s=sum(r["seconds"] for r in history),
+                    eta_s=0,
+                    units=sum(r["seconds"] for r in history) * rate / 3600 if rate else None,
+                    official_test_used=False,
+                ),
+                folder / "progress.json",
+            )
         if backup:
             from .checkpointing import journal, sync
 
