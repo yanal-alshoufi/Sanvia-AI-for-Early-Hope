@@ -29,3 +29,8 @@ promotion:
   density_drop: 0.02
   review_sensitivity: 0.05
   max_cost_ratio: 3.0
+birads_weight: 1.0
+density_weight: 1.0
+focal_weight: 1.0
+focal_gamma: 2.0
+focal_beta: 0.999

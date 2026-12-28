@@ -85,16 +85,40 @@ def attention_plot(ds, model, device):
 
     i = next((i for i, r in enumerate(ds.rows) if any(r[v + "_image_id"] in ds.boxes for v in ("cc", "mlo"))), 0)
     b = collate([ds[i]])
-    with torch.no_grad():
-        out = predict(model, move(b, device))
-    fig, axes = plt.subplots(2, 2, figsize=(8, 9))
+    model.eval()
+    batch = move(b, device)
+    batch["images"].requires_grad_(True)
+    features = []
+    # First invocation is the global pass. Reused native encoder calls come later.
+    handle = model.encoders[0].register_forward_hook(lambda module, args, output: features.append(output[1]))
+    try:
+        out = predict(model, batch)
+        cam = None
+        if model.c["encoder"] in ("F0", "F1", "F4"):
+            grad = torch.autograd.grad(out["birads"].max(), features[0])[0]
+            cam = (features[0] * grad.mean((2, 3), keepdim=True)).sum(1).relu().detach().cpu()
+    finally:
+        handle.remove()
+    fig, axes = plt.subplots(2, 3 + model.c["topk"], figsize=(4 * (3 + model.c["topk"]), 9))
     for j, ref in enumerate(b["refs"][0]):
         axes[j, 0].imshow(load_array(Path(ref["native"])), cmap="gray")
         for r in out["regions"][j]:
             draw(axes[j, 0], r["box"], "cyan")
         for box in ds.boxes.get(ref["id"], ()):
             draw(axes[j, 0], box)
-        axes[j, 1].imshow(out["heat"][0, j].sigmoid().cpu(), cmap="inferno")
+        axes[j, 1].imshow(out["heat"][0, j].detach().sigmoid().cpu(), cmap="inferno")
+        if cam is not None:
+            axes[j, 2].imshow(cam[j], cmap="inferno")
+            axes[j, 2].set_title("Predicted BI-RADS Grad-CAM")
+        else:
+            axes[j, 2].axis("off")
+        for k in range(model.c["topk"]):
+            ax = axes[j, 3 + k]
+            ax.axis("off")
+            if k < len(out["regions"][j]):
+                x, y, u, v = out["regions"][j][k]["box"]
+                ax.imshow(load_array(ref["native"])[y:v, x:u], cmap="gray")
+                ax.set_title(f"Native proposal {k + 1}")
         axes[j, 0].set_title(("CC", "MLO")[j] + " • predicted patch in cyan")
         axes[j, 1].set_title("Predicted attention")
     return fig

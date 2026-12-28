@@ -18,7 +18,7 @@ from sanvia.stage2.stage1_artifacts import require
 from sanvia.utils.io import load_json, save_json, sha256_file
 
 from .config import digest
-from .geometry import augmentation, points, prepare, target
+from .geometry import augmentation, points, prepare, target, transform
 from .integrity import VIEWS, validate
 
 
@@ -96,7 +96,11 @@ def build(td, c, root, code, boxes, preview=False):
         if not file.exists() or meta.get("checksum") != sha256_file(file):
             require(shutil.disk_usage(base).free > 2**30, "Less than 1 GiB free. Clear an unused local cache.")
             if raw is None:
-                raw = load_array(original) if (c["local"] or preview) else load_png_array(path, expected_sha256=sha)[0]
+                check = original.with_suffix(".json")
+                if original.exists() and check.exists() and sha256_file(original) == load_json(check)["checksum"]:
+                    raw = load_array(original)
+                else:
+                    raw = load_png_array(path, expected_sha256=sha)[0]
             x, meta = prepare(raw, row["laterality"], td.normalizer, pre, c)
             meta["source"] = sha
             store_array(file, x)
@@ -123,7 +127,10 @@ def build(td, c, root, code, boxes, preview=False):
     audit = dict(
         cache=cache_id,
         images=len(index),
-        area_quantiles=np.percentile(areas, [0, 5, 50, 95, 100]),
+        geometry_hash=digest(
+            {name: {k: m[k] for k in ("bounds", "matrix", "inverse", "shape", "source", "checksum")} for name, m in index.items()}
+        ),
+        area_quantiles=np.percentile(areas, [0, 5, 50, 95, 100]) if c["crop"] else None,
         fallbacks=sum(m["fallback"] for m in index.values()),
         lost_or_clipped=lost,
     )
@@ -142,6 +149,10 @@ class Pairs(Dataset):
             else torch.tensor([[0.0, 1.0]] * len(frame))
         )
         self.index, self.c, self.boxes = index, c, boxes
+        self.split = split
+        self.categories = {
+            key: [i["category"] for i in row["lesions"]] for key, row in td.extras.get("spatial", {}).items() if key in boxes
+        }
         self.pre = td.extras["protocol"]["preprocessing"]
         aug = td.extras["protocol"]["augmentation"]
         self.aug = PairedAugmenter(aug) if split == "train" and not c["screen"] and aug["enabled"] else None
@@ -161,7 +172,7 @@ class Pairs(Dataset):
         if self.features is not None:
             b["features"] = [torch.from_numpy(np.array(a[i], dtype=np.float32)) for a in self.features]
             return b
-        images, loc, refs = [], [], []
+        images, loc, refs, counts, clipping = [], [], [], [], []
         seed = self.c["seed"] + 1000003 * int(self.epoch[0]) + i
         if self.aug:
             py = random.getstate()
@@ -182,7 +193,13 @@ class Pairs(Dataset):
                 images.append(imagenet_normalize(replicate_channels(x), self.pre["imagenet_mean"], self.pre["imagenet_std"]))
                 if self.c["local"]:
                     size = x.size(-1)
-                    mask, lost = target(self.boxes.get(name, ()), mat, size, size // 16)
+                    boxes = self.boxes.get(name, ())
+                    mask, lost = target(boxes, mat, size, size // 16)
+                    partial = sum(
+                        any(a < 0 for a in b[:2]) or any(a > size for a in b[2:]) for b in (transform(box, mat) for box in boxes)
+                    )
+                    clipping.append([lost, partial - lost])
+                    counts.append(len(boxes) if self.split == "train" and self.c["supervise"] and not partial else 0)
                     loc.append(mask)
                     refs.append(
                         dict(
@@ -191,7 +208,6 @@ class Pairs(Dataset):
                             shape=meta["shape"],
                             flip=meta["flip"],
                             id=name,
-                            lost=lost,
                         )
                     )
         if self.aug:
@@ -199,6 +215,9 @@ class Pairs(Dataset):
         b.update(images=torch.stack(images), refs=refs)
         if loc:
             b["loc"] = torch.stack(loc)
+            b["lesions"] = torch.tensor(counts)
+            b["loc_valid"] = b["lesions"] > 0
+            b["clipping"] = torch.tensor(clipping)
         return b
 
 

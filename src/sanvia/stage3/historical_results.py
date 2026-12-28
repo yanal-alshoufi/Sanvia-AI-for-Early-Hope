@@ -87,7 +87,7 @@ def c0(folder, protocol, reference=None):
 def history(drive):
     a = drive / "SANVIA_Stage1_Clean_Expanded" / PROTOCOL
     b = drive / "SANVIA_Stage2B_Results/screening/fp16/primary/reconstructed/ConvNeXt-Tiny"
-    out = {}
+    out = {"selection_note": "Historical overall-score results are descriptive only. Stage 3 selects BI-RADS Macro F1."}
     ref = None
     protocol = {}
     try:

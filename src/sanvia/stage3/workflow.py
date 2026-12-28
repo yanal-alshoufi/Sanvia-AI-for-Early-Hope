@@ -6,7 +6,6 @@ from time import perf_counter
 
 import matplotlib.pyplot as plt
 import numpy as np
-import timm
 import torch
 import torchvision
 from filelock import FileLock
@@ -17,8 +16,9 @@ from sanvia.training.checkpointing import save_checkpoint
 from sanvia.utils.io import load_json, save_json, sha256_file, to_jsonable
 from sanvia.utils.seed import set_global_seed
 
-from .analysis import compare, comparison, records, table
+from .analysis import catalog, compare, comparison, records, table
 from .annotations import annotations
+from .backbones import timm
 from .checkpointing import Journal, completed
 from .config import FULL, MODES, ROOT, SCREEN, SHORT, digest
 from .dataset import Pairs, build, loader
@@ -26,6 +26,8 @@ from .engine import Engine, amp_type
 from .integrity import reviewed
 from .models import build_model
 from .profiling import benchmark, hardware, space
+from .quality import crop_report, retention, sample
+from .quality import preview as spatial_preview
 from .reporting import attention_plot, preview
 from .screening import screen_cache
 from .training import fit
@@ -61,7 +63,9 @@ def show(obj):
 
 
 class Workflow:
-    def __init__(self, drive, local, protocol="primary", projection="stretch", flip_side=None):
+    def __init__(
+        self, drive, local, protocol="primary", projection="stretch", flip_side=None, *, approve_spatial=False, **sources
+    ):
         self.drive = Path(drive)
         self.local = Path(local)
         self.local.mkdir(parents=True, exist_ok=True)
@@ -74,8 +78,9 @@ class Workflow:
         self.code = source_digest(ROOT)
         self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         self.td = reviewed(self.drive)
-        self.boxes, self.audit = annotations(self.td, projection, flip_side)
-        self.protocol = digest([protocol, self.td.dataset_manifest_hash, self.td.split_id, self.code, self.audit["fingerprint"]])
+        self.approve_spatial = approve_spatial
+        self.boxes, self.audit = annotations(self.td, projection, flip_side, private=self.local / "private", **sources)
+        self.protocol = digest([protocol, self.td.dataset_manifest_hash, self.td.split_id, self.code])
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         save_json(
             dict(
@@ -88,7 +93,7 @@ class Workflow:
                 retained=self.td.extras["protocol"]["retained"],
                 annotations=self.audit,
             ),
-            self.output / "protocol" / self.protocol / "inventory.json",
+            self.output / "protocol" / self.protocol / (self.audit["fingerprint"] + ".json"),
         )
         self.index = {}
         self.refresh()
@@ -110,6 +115,7 @@ class Workflow:
                 {t: frame.loc[frame[t + "_valid"], t + "_original"].value_counts().to_dict() for t in ("birads", "density")},
             )
         show(self.audit)
+        show(catalog(self.output))
         show(self.refresh())
 
     def stage(self, c, small=False):
@@ -131,8 +137,8 @@ class Workflow:
         plt.close(fig)
         if full:
             index, audit, _ = self.stage(c)
-            token = digest([self.protocol, audit])
-            report = dict(audit, alignment_token=token, annotations=self.audit)
+            token = digest([self.protocol, self.audit["fingerprint"], audit])
+            report = dict(audit, audit_id=token, annotations=self.audit)
             save_json(report, self.output / "audits" / self.protocol / (token + ".json"))
             save_json(
                 dict(png=index, annotation_to_png=self.td.extras["projections"]), self.local / "geometry" / (token + ".json")
@@ -140,24 +146,57 @@ class Workflow:
             show(report)
             return token
 
+    def spatial_audit(self, c, n=32, seed=42):
+        require("spatial" in self.td.extras, "Select mammo_clip_verified")
+        images = self.td.extras["spatial"]
+        index, audit, rows = self.stage(dict(c, local=True))
+        selected = sample(images, n, seed)
+        for key in selected:
+            fig = spatial_preview(images[key], index[key], c)
+            show(fig)
+            plt.close(fig)
+        report = dict(
+            protocol=self.protocol,
+            annotations=self.audit,
+            geometry=audit,
+            crop=crop_report(rows, index, images, c["margin"]),
+            sample_count=len(selected),
+            sample_digest=digest(selected),
+            seed=seed,
+            official_test_used=False,
+        )
+        review = digest(report)
+        save_json(report, self.output / "audits" / self.protocol / "spatial" / (review + ".json"))
+        save_json(dict(selected=selected, geometry=index), self.local / "private" / review / "geometry.json")
+        show(dict(report, review_id=review))
+        return review
+
     def datasets(self, c, alignment):
         index, audit, _ = self.stage(c)
-        token = digest([self.protocol, audit])
-        approved = alignment == token and (self.output / "audits" / self.protocol / (token + ".json")).is_file()
-        if c["supervise"]:
+        boxes = {}
+        if c["local"] and (c["supervise"] or alignment):
             require(
-                approved
-                and all(
-                    self.audit["coverage"][split + "/" + v].get("localized", 0) > 0
-                    for split in ("train", "validation")
-                    for v in ("CC", "MLO")
-                )
-                and not audit["lost_or_clipped"]
-                and not self.audit["counts"].get("lost_projection"),
-                "Blocked localization. Run AUDIT on this configuration, review native geometry and transformed boxes, and supply the matching alignment token.",
+                self.approve_spatial is True
+                and len(alignment) == 64
+                and all(x in "0123456789abcdef" for x in alignment)
+                and "spatial" in self.td.extras,
+                "Review SPATIAL_AUDIT and explicitly approve verified alignment",
             )
-        boxes = self.boxes if approved else {}
-        return [Pairs(self.td, p, index, c, boxes) for p in ("train", "validation")], audit["cache"]
+            report = load_json(self.output / "audits" / self.protocol / "spatial" / (alignment + ".json"))
+            require(
+                digest(report) == alignment
+                and report["protocol"] == self.protocol
+                and report["annotations"]["fingerprint"] == self.audit["fingerprint"]
+                and report["geometry"] == to_jsonable(audit),
+                "Changed spatial review",
+            )
+            boxes = {k: v for k, v in self.boxes.items() if not any(retention(v, index[k]["bounds"]))}
+            if c["supervise"]:
+                require(any(self.td.extras["spatial"][k]["split"] == "train" for k in boxes), "No verified training views")
+        datasets = [
+            Pairs(self.td, p, index, c, boxes if c["supervise"] or p == "validation" else {}) for p in ("train", "validation")
+        ]
+        return datasets, audit["cache"]
 
     def gate(self, c, final, reason):
         n = c["name"]
@@ -190,25 +229,29 @@ class Workflow:
                 trial["birads"] >= ref["birads"] - 0.01 or any(trial[k] > ref[k] for k in ("recall3", "recall4", "sensitivity")),
                 "No reason to retain this frozen candidate",
             )
-        if n == "P3":
-            require(("P2", 42) in self.runs, "P3 requires P2")
-            if not reason.strip():
-                passed("P2", "P1" if c["crop"] else "P0")
+        if n in ("P3", "P2_K3"):
+            require(("P2", 42) in self.runs, "Run matched P2 first")
+
             p2 = self.runs["P2", 42]["config"]
-            require(all(c[k] == p2[k] for k in c if k not in ("name", "arm", "supervise", "seed")), "P3 must match P2")
+            changed = "topk" if n == "P2_K3" else "supervise"
+            require(all(c[k] == p2[k] for k in c if k not in ("name", "arm", changed, "seed")), "Must match P2")
+            require(self.runs["P2", 42]["identity"].get("geometry") == self.audit["fingerprint"], "Match P2 review")
+        if n == "P4" and c["local"]:
+            passed("P2", "P1" if c["crop"] else "P0")
+            require(self.runs["P2", 42]["identity"]["geometry"] == self.audit["fingerprint"], "Match verified P2")
         if n == "P4":
             require(reason.strip(), "Record promotion rationale")
             arm = c["arm"]
             if arm.startswith("F") and ("S" + arm[1], 42) in self.runs:
                 passed("S" + arm[1], "S0")
             else:
-                passed(arm, "H2" if arm == "H3" else c["encoder"] if arm in ("L1", "X1") else "F0")
+                passed(arm, "H2" if arm == "H3" else c["encoder"] if arm in ("L1", "L2", "X1") else "F0")
             screened = self.runs[arm, 42]["config"]
             if arm in ("H2", "H3"):
                 for single in (c["encoder"], c["second"]):
                     passed(arm, single)
             require(
-                all(screened[k] == c[k] for k in ("encoder", "second", "cross", "ordinal", "crop")),
+                all(screened[k] == c[k] for k in ("encoder", "second", "cross", "ordinal", "focal", "crop")),
                 "P4 must match screened choice",
             )
         if n == "H3":
@@ -244,12 +287,23 @@ class Workflow:
             "Advanced feature disabled",
         )
         require(rate is None or rate > 0, "Invalid cost rate")
+        if c["local"] and (c["supervise"] or c["name"] == "P3"):
+            require(self.approve_spatial and alignment and "spatial" in self.td.extras, "Review spatial evidence first")
+            if c["name"] in ("P3", "P2_K3") and mode != "BENCHMARK":
+                require(self.runs.get(("P2", 42), {}).get("identity", {}).get("alignment") == alignment, "Match P2 review")
         if mode != "BENCHMARK":
             self.gate(c, final, reason)
             previous = self.runs.get((c["name"], c["seed"]))
             if previous:
                 require(
-                    previous["config"] == c and skip and completed(previous["path"], previous["identity"]),
+                    previous["config"] == c
+                    and (
+                        not c["local"]
+                        or previous["identity"].get("alignment") == alignment
+                        and previous["identity"].get("geometry") == self.audit["fingerprint"]
+                    )
+                    and skip
+                    and completed(previous["path"], previous["identity"]),
                     "Existing result. Check config or use another protocol",
                 )
                 return "SKIPPED"
@@ -257,11 +311,6 @@ class Workflow:
         set_global_seed(c["seed"])
         start = perf_counter()
         print(hardware(self.local), "Estimated cache bytes", space(self.td, c))
-        if c["supervise"]:
-            require(
-                alignment and (self.output / "audits" / self.protocol / (alignment + ".json")).exists(),
-                "Run AUDIT and verify alignment before benchmarking or training with boxes",
-            )
         datasets, cache = self.datasets(c, alignment)
         staging = perf_counter() - start
         model = build_model(c, self.td)
@@ -299,6 +348,9 @@ class Workflow:
                 official_test_used=False,
                 reason=reason,
                 alignment=alignment if c["local"] else "",
+                geometry=self.audit["fingerprint"] if c["local"] else None,
+                annotation_version=self.audit.get("version") if c["local"] else None,
+                selection="best_birads",
             )
         )
         key = digest(identity)
@@ -316,7 +368,10 @@ class Workflow:
             if c["seed"] != 42:
                 original = self.runs[c["name"], 42]["identity"]
                 require(
-                    all(identity[k] == original[k] for k in ("initialization", "gpu", "precision", "versions", "cache")),
+                    all(
+                        identity[k] == original[k]
+                        for k in ("initialization", "gpu", "precision", "versions", "cache", "geometry", "alignment")
+                    ),
                     "Confirmation hardware, weights or preprocessing changed",
                 )
             for record in (self.output / rel.parent).glob("*/identity.json"):
@@ -364,7 +419,12 @@ class Workflow:
         model.to(self.device)
         if c["channels_last"]:
             model.to(memory_format=torch.channels_last)
-        datasets, _ = self.datasets(c, alignment or identity["alignment"])
+        if c["local"]:
+            require(
+                alignment == identity["alignment"] and self.audit["fingerprint"] == identity["geometry"],
+                "Wrong annotation identity",
+            )
+        datasets, _ = self.datasets(c, alignment)
         engine = Engine(model, c, self.td, self.device)
         m, _ = engine.validate(loader(datasets[1], c, False))
         from .evaluation import flat

@@ -58,7 +58,7 @@ class SANVIAGlobalLocal(nn.Module):
                 raise ValueError("Expected [B,2,3,H,W]")
             x = images.flatten(0, 1)
             encoded = self.encode(self.encoders[0], x)
-            main = tokens(encoded)
+            main = tokens(encoded) if self.cross else encoded[0][:, None]
             mid = encoded[1]
             second = self.encode(self.encoders[1], x)[0] if c["second"] and not c["local"] else None
         else:

@@ -3,13 +3,17 @@
 import hashlib
 from contextlib import nullcontext
 
-import timm
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torchvision import models
 
 from sanvia.stage2.stage1_artifacts import require
+
+from .environment import check
+
+check()
+import timm  # noqa: E402
+from torchvision import models  # noqa: E402
 
 TV = {
     "F0": ("convnext_tiny", models.ConvNeXt_Tiny_Weights.IMAGENET1K_V1),

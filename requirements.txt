@@ -1,6 +1,6 @@
-# Core (Colab already provides compatible torch/torchvision; pin if you need exact reproduction)
-torch>=2.1
-torchvision>=0.16
+# CPU CI uses requirements-cpu.txt. Colab uses stage3.environment.colab().
+torch==2.8.0
+torchvision==0.23.0
 numpy>=1.26
 pandas>=2.0
 scikit-learn>=1.3

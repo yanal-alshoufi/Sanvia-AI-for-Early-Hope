@@ -65,6 +65,7 @@ def fit(
             j.slots or not (archive / "progress.json").exists(),
             "Prior progress but no compatible checkpoint. Recover local state or use a new protocol.",
         )
+        started = perf_counter()
         train, val = [loader(ds, c, i == 0) for i, ds in enumerate(datasets)]
         engine = Engine(model, c, td, device)
         history, best, stale, done = [], {}, 0, False
@@ -83,6 +84,7 @@ def fit(
             save_json(c, folder / "config.json")
         if device.type == "cuda":
             torch.cuda.reset_peak_memory_stats()
+        previous_epochs = len(history)
         for epoch in range(len(history) + 1, c["epochs"] + 1):
             if done:
                 break
@@ -125,7 +127,10 @@ def fit(
                 sampler=dict(next_seed=c["seed"] + epoch + 1, epoch_boundary=True),
             )
             durable = backup and (epoch == 1 or done or epoch % c["backup_interval"] == 0)
+            saved = perf_counter()
             j.commit(state, labels, durable)
+            row["checkpoint_backup_s"] = perf_counter() - saved
+            row["wall_s"] = perf_counter() - start
             elapsed = sum(r["seconds"] for r in history)
             progress = dict(
                 epoch=epoch,
@@ -175,7 +180,16 @@ def fit(
         require(abs(best["birads"]["value"] - m["birads"]["macro_f1"]) < 1e-7, "Best checkpoint replay mismatch")
         m.update(selection="best_birads", epoch=primary["epoch"], official_test_used=False)
         reports(root, history, m, frame)
+        elapsed = (
+            perf_counter()
+            - started
+            + sum(h.get("wall_s", h["seconds"]) for h in history[:previous_epochs])
+            + (profile or {}).get("preflight_wall_s", 0)
+        )
         resource = dict(
+            end_to_end_s=elapsed,
+            units=elapsed * rate / 3600 if rate else None,
+            checkpoint_backup_s=sum(h.get("checkpoint_backup_s", 0) for h in history),
             seconds=sum(h["seconds"] for h in history),
             peak_mib=torch.cuda.max_memory_allocated() / 2**20,
             profile=profile,

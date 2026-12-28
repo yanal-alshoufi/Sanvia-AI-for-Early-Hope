@@ -11,8 +11,8 @@ from tqdm.auto import tqdm
 from sanvia.stage2.stage1_artifacts import require
 
 from .evaluation import TASKS, evaluate
-from .localization import localization
-from .losses import denominators, loss
+from .localization import localization, stratified
+from .losses import denominators, effective_weights, loss
 
 
 def phase(model, c, epoch):
@@ -30,6 +30,17 @@ def phase(model, c, epoch):
         blocks=[
             dict(
                 total=sum(n.depths),
+                trainable_norms=[
+                    name
+                    for name, m in n.named_modules()
+                    if "norm" in type(m).__name__.lower() and any(p.requires_grad for p in m.parameters())
+                ],
+                trainable_transitions=[
+                    name
+                    for name, m in n.named_modules()
+                    if ("downsample" in name or name in ("body.2", "body.4", "body.6") and n.arm in ("F0", "F2", "F3"))
+                    and any(p.requires_grad for p in m.parameters())
+                ],
                 active=sum(n.depths[-count:]) if count else 0,
                 parameters=sum(p.numel() for p in n.parameters() if p.requires_grad),
             )
@@ -84,6 +95,8 @@ class Engine:
     def __init__(self, model, c, td, device):
         self.model, self.c, self.device = model, c, device
         self.cpu = {k: torch.as_tensor(w, dtype=torch.float32) for k, w in td.class_weights.items()}
+        if c["focal"]:
+            self.cpu["birads"] = effective_weights(td.train_df, c["focal_beta"])
         self.weights = {k: w.to(device) for k, w in self.cpu.items()}
         self.dtype = amp_type(c, device)
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.dtype == torch.float16, init_scale=1024)
@@ -126,7 +139,7 @@ class Engine:
         # Seed the sampler independently of worker creation on persistent and resumed runs.
         loader.sampler.generator = torch.Generator().manual_seed(self.c["seed"] + epoch)
         sums = {}
-        lost = 0
+        lost = clipped = images = lesions = 0
         start = perf_counter()
         with tqdm(
             total=len(loader),
@@ -136,7 +149,12 @@ class Engine:
             leave=False,
         ) as bar:
             for n, batches in enumerate(windows(loader, self.c), 1):
-                lost += sum(r["lost"] for b in batches for pair in b["refs"] for r in pair)
+                for batch in batches:
+                    if "loc_valid" in batch:
+                        images += int(batch["loc_valid"].sum())
+                        lesions += int(batch["lesions"].sum())
+                        lost += int(batch["clipping"][:, :, 0].sum())
+                        clipped += int(batch["clipping"][:, :, 1].sum())
                 parts = self.step(batches)
                 for k, v in parts.items():
                     sums[k] = sums.get(k, 0) + v
@@ -150,12 +168,19 @@ class Engine:
                         MiB=round(torch.cuda.memory_allocated() / 2**20),
                         units=round(elapsed * rate / 3600, 3) if rate else "—",
                     )
-        return dict({k: float(v) / n for k, v in sums.items()}, augmented_boxes_lost=lost)
+        return dict(
+            {k: float(v) / n for k, v in sums.items()},
+            augmented_boxes_lost=lost,
+            augmented_boxes_clipped=clipped,
+            supervised_images=images,
+            supervised_lesions=lesions,
+        )
 
     @torch.no_grad()
     def validate(self, loader, calibrate=False):
         self.model.eval()
         ids, studies, regions, heat = [], [], [], []
+        labels = []
         prob = {t: [] for t in TASKS}
         truth = {t: [] for t in TASKS}
         sums = {}
@@ -173,6 +198,11 @@ class Engine:
                 if "heat" in out:
                     heat.append(out["heat"].flatten(2).std(-1).flatten())
                     for ref, r in zip((x for pair in b["refs"] for x in pair), out["regions"], strict=True):
+                        labels.append(
+                            loader.dataset.categories.get(
+                                ref["id"], ["unspecified"] * len(loader.dataset.boxes.get(ref["id"], ()))
+                            )
+                        )
                         regions.append((loader.dataset.boxes.get(ref["id"], ()), r))
         frame = pd.DataFrame(dict(sample_id=ids, study_id=studies))
         for t, k in TASKS.items():
@@ -189,6 +219,9 @@ class Engine:
             spread = torch.cat(heat)
             require(torch.isfinite(spread).all() and spread.median() > 1e-5, "Attention collapsed")
             m["localization"] = dict(
-                localization(regions), median_spread=float(spread.median()), fallback=sum(not r for _, r in regions)
+                localization(regions),
+                strata=stratified([(b, r, left) for (b, r), left in zip(regions, labels, strict=True)]),
+                median_spread=float(spread.median()),
+                fallback=sum(not r for _, r in regions),
             )
         return m, frame

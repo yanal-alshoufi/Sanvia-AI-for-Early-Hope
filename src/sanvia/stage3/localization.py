@@ -4,7 +4,6 @@ import numpy as np
 import torch
 
 from .dataset import load_array
-from .geometry import points
 
 
 def iou(a, b):
@@ -18,6 +17,12 @@ def patches(heat, refs, c, normalizer, pre):
     prob = heat.detach().float().flatten(0, 1).cpu().numpy()
     crops, owners, regions = [], [], []
     s = c["patch"]
+    # One stable batched sort and affine projection, then mmap just the selected tiles.
+    order = np.argsort(-prob.reshape(len(prob), -1), axis=1, kind="stable")
+    xy = np.stack([order % prob.shape[2], order // prob.shape[2]], -1)
+    xy = (xy + 0.5) * c["resolution"] / np.array(prob.shape[:0:-1])
+    inv = np.stack([r["inverse"] for r in refs])
+    mapped = xy @ inv[:, :2, :2].transpose(0, 2, 1) + inv[:, None, :2, 2]
     for i, (m, ref) in enumerate(zip(prob, refs, strict=True)):
         h, w = ref["shape"]
         chosen = []
@@ -25,10 +30,7 @@ def patches(heat, refs, c, normalizer, pre):
         if not np.isfinite(m).all() or np.ptp(m) < 1e-6:
             continue
         raw = load_array(ref["native"])
-        order = np.argsort(-m.ravel(), kind="stable")
-        xy = np.stack([order % m.shape[1], order // m.shape[1]], 1)
-        centers = points((xy + 0.5) * c["resolution"] / np.array(m.shape[::-1]), ref["inverse"])
-        for x, y in centers:
+        for x, y in mapped[i]:
             if not (0 <= x < w and 0 <= y < h):
                 continue
             left, t = max(0, min(w - s, round(x - s / 2))), max(0, min(h - s, round(y - s / 2)))
@@ -55,6 +57,7 @@ def patches(heat, refs, c, normalizer, pre):
 def localization(rows):
     annotated = hits = covered = centers = total = 0
     overlaps = []
+    image_hits = image_covered = 0
     for lesions, regions in rows:
         if not lesions:
             continue
@@ -64,12 +67,20 @@ def localization(rows):
             return b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3]
 
         hits += int(bool(regions) and any(inside(regions[0]["point"], b) for b in lesions))
+        prior_hits, prior_covered = centers, covered
         for b in lesions:
             total += 1
             centers += int(any(inside(r["point"], b) for r in regions))
             covered += int(any(inside(((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), r["box"]) for r in regions))
             overlaps.append(max([iou(r["box"], b) for r in regions], default=0.0))
+        image_hits += int(centers > prior_hits)
+        image_covered += int(covered > prior_covered)
     return dict(
+        hit_lesions=centers,
+        covered_lesions=covered,
+        pointing_hits=hits,
+        topk_image_recall=image_hits / annotated if annotated else None,
+        image_coverage=image_covered / annotated if annotated else None,
         supervised_images=annotated,
         lesions=total,
         pointing_game=hits / annotated if annotated else None,
@@ -77,3 +88,19 @@ def localization(rows):
         topk_recall=centers / total if total else None,
         mean_best_patch_iou=np.mean(overlaps) if total else None,
     )
+
+
+def stratified(rows):
+    from collections import defaultdict
+
+    from .quality import size_group
+
+    groups = defaultdict(list)
+    for boxes, regions, labels in rows:
+        image = defaultdict(list)
+        for box, label in zip(boxes, labels, strict=True):
+            image["category/" + label].append(box)
+            image["size/" + size_group(box)].append(box)
+        for name, subset in image.items():
+            groups[name].append((subset, regions))
+    return {k: localization(v) for k, v in groups.items()}

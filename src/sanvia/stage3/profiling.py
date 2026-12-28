@@ -126,5 +126,9 @@ def benchmark(model, td, datasets, c, device, root, rate=None, runs=1):
 
 def recommend(reports):
     require(reports, "No measurements")
-    field = "units" if all(r["units"] is not None for r in reports) else "total_s"
-    return dict(by=field, gpu=min(reports, key=lambda r: r[field])["hardware"]["gpu"])
+    require(
+        all(r.get("end_to_end_s") and r.get("units") for r in reports), "Matched measured runs with compute-unit rates required"
+    )
+    require(len({r["match"] for r in reports}) == 1, "Compare the same training inputs and duration")
+    field = "units"
+    return dict(by=field, gpu=min(reports, key=lambda r: r[field])["profile"]["hardware"]["gpu"])

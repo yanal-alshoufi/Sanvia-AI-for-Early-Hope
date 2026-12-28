@@ -6,12 +6,24 @@ from sanvia.stage2.stage1_artifacts import require
 from sanvia.utils.config import config_hash
 
 ROOT = Path(__file__).resolve().parents[3]
-FULL = ("P0", "P1", "P2", "P3", "P4")
+FULL = ("P0", "P1", "P2", "P3", "P4", "P2_K3")
 CNN = ("F0", "F1", "F4")
 SWIN = ("F2", "F3")
 SHORT = ("S0", "S1", "S2", "S3", "S4")
-SCREEN = (*SHORT, *CNN, *SWIN, "H0", "H1", "H2", "H3", "L0", "L1", "X1")
-MODES = ("CHECK", "AUDIT", "PREPROCESS", "BENCHMARK", "TRAIN", "SCREEN", "COMPARE", "CONFIRM", "EXPORT")
+SCREEN = (*SHORT, *CNN, *SWIN, "H0", "H1", "H2", "H3", "L0", "L1", "L2", "X1")
+MODES = (
+    "CHECK",
+    "SPATIAL_AUDIT",
+    "RECOVERY_TEST",
+    "AUDIT",
+    "PREPROCESS",
+    "BENCHMARK",
+    "TRAIN",
+    "SCREEN",
+    "COMPARE",
+    "CONFIRM",
+    "EXPORT",
+)
 
 
 def digest(data):
@@ -36,16 +48,24 @@ def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, lo
         and c["precision"] in ("auto", "fp32", "bf16", "fp16"),
         "Invalid training options",
     )
+    if name == "P2_K3":
+        c["topk"] = 3
+    if name in ("P2", "P3"):
+        require(c["topk"] == 1, "Use P2_K3 for the matched K=3 ablation")
+    require(
+        0 <= c["focal_beta"] < 1 and c["focal_gamma"] >= 0 and all(v >= 0 for k, v in c.items() if k.endswith("_weight")),
+        "Invalid loss settings",
+    )
     if name == "P4":
-        require(advanced in ("F1", "F2", "F3", "F4", "H2", "H3", "L1", "X1"), "Choose one screened P4 modification")
+        require(advanced in ("F1", "F2", "F3", "F4", "H2", "H3", "L1", "L2", "X1"), "Choose one screened P4 modification")
     name = {"H0": cnn, "H1": swin, "L0": cnn}.get(name, name)
     arm = advanced if name == "P4" else name
     if name in SHORT:
         arm = "F" + name[1]
     screen = name in SCREEN and name not in SHORT
     hybrid = arm in ("H2", "H3")
-    local = name in ("P2", "P3") or (name == "P4" and local_advanced)
-    encoder = swin if hybrid else arm if arm in CNN + SWIN else cnn if arm in ("L1", "X1") else "F0"
+    local = name in ("P2", "P3", "P2_K3") or (name == "P4" and local_advanced)
+    encoder = swin if hybrid else arm if arm in CNN + SWIN else cnn if arm in ("L1", "L2", "X1") else "F0"
     c.update(
         name=name,
         arm=arm,
@@ -54,6 +74,7 @@ def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, lo
         encoder=encoder,
         second=cnn if hybrid else None,
         cross=arm in ("H3", "X1"),
+        focal=arm == "L2",
         ordinal=arm == "L1",
         local=local,
         supervise=local and name != "P3",

@@ -9,6 +9,26 @@ from .config import CNN, FULL, SHORT, digest
 from .evaluation import contrasts, evaluate, flat, promote, seed_table
 
 
+def catalog(output):
+    """Discover historical protocol IDs without mixing them into current rankings."""
+    rows = []
+    for marker in output.glob("*/*/*/*/complete.json"):
+        if marker.relative_to(output).parts[0] not in ("experiments", "screening"):
+            continue
+        identity = load_json(marker.parent / "identity.json")
+        require(marker.parent.name == digest(identity) and identity["official_test_used"] is False, "Invalid archive identity")
+        rows.append(
+            dict(
+                protocol=identity["protocol"],
+                experiment=identity["config"]["name"],
+                seed=identity["config"]["seed"],
+                selection=identity.get("selection", "legacy - inspect metrics"),
+                geometry=identity.get("geometry"),
+            )
+        )
+    return rows
+
+
 def records(output, local, protocol):
     runs = {}
     for part in ("screening", "experiments"):
@@ -32,6 +52,7 @@ def records(output, local, protocol):
             for source in (private, folder):
                 if (source / "complete.json").exists():
                     receipt = load_json(source / "complete.json")
+                    require(receipt["checksum"] == digest(receipt["files"]), "Invalid prediction receipt")
                     if "predictions.csv" in receipt["files"]:
                         path = source / "predictions.csv"
                         require(
@@ -40,7 +61,13 @@ def records(output, local, protocol):
                         )
                         prediction = path
                         break
-            cost = resource["seconds"] + sum(r["seconds"] for r in (resource["profile"] or {}).get("extraction", []))
+            cost = resource.get(
+                "end_to_end_s", resource["seconds"] + sum(r["seconds"] for r in (resource["profile"] or {}).get("extraction", []))
+            )
+            m.setdefault(
+                "severe",
+                sum(n for i, row in enumerate(m["birads"]["confusion_matrix"]) for j, n in enumerate(row) if abs(i - j) >= 2),
+            )
             runs[name, seed] = dict(
                 name=name,
                 seed=seed,
@@ -49,6 +76,8 @@ def records(output, local, protocol):
                 private=private,
                 prediction=prediction,
                 identity=ident,
+                selection=m.get("selection", "unspecified"),
+                localization=m.get("localization"),
                 **flat(m),
                 seconds=cost,
                 peak_mib=resource["peak_mib"],
@@ -58,8 +87,29 @@ def records(output, local, protocol):
     return runs
 
 
+def localization_comparison(x, y):
+    for field in ("geometry", "annotation_version", "alignment", "split", "manifest", "cache"):
+        require(x["identity"].get(field) and x["identity"][field] == y["identity"].get(field), f"Localization mismatch: {field}")
+    return dict(candidate=x["localization"], baseline=y["localization"])
+
+
 def comparison(x, y):
-    for field in ("protocol", "gpu", "precision", "code", "versions"):
+    require(x.get("selection") == y.get("selection") == "best_birads", "Require BI-RADS-selected results")
+    names = {x["name"], y["name"]}
+    if names in ({"P2", "P3"}, {"P2", "P2_K3"}):
+        ignored = {"name", "arm", "topk" if "P2_K3" in names else "supervise"}
+        require(all(y["config"].get(k) == v for k, v in x["config"].items() if k not in ignored), "Unmatched local ablation")
+        require(x["identity"]["initialization"] == y["identity"]["initialization"], "Initialization mismatch")
+        localization_comparison(x, y)
+    if x["name"] in ("L1", "L2"):
+        require(y["name"] == x["config"]["encoder"], "Use the selected CNN control")
+        require(x["identity"]["initialization"] == y["identity"]["initialization"], "Different initial weights")
+        require(
+            all(y["config"].get(k) == v for k, v in x["config"].items() if k not in ("name", "arm", "ordinal", "focal")),
+            "Unmatched loss control",
+        )
+    for field in ("gpu", "precision", "code", "versions", "split", "manifest"):
+        require(field in x["identity"] and field in y["identity"], f"Missing {field}")
         require(x["identity"][field] == y["identity"][field], f"Unmatched {field}")
     for k in (
         "resolution",
@@ -73,15 +123,22 @@ def comparison(x, y):
         "window",
         "clahe",
         "patch",
-        "topk",
         "nms",
         "channels_last",
         "head_lr",
         "encoder_lr",
         "decay",
+        "clip",
+        "patience",
+        "birads_weight",
+        "density_weight",
+        "ordinal_weight",
+        "localization_weight",
     ):
         require(x["config"][k] == y["config"][k], f"Unmatched {k}")
-    if x["name"] in FULL and y["name"] in FULL and {x["name"], y["name"]} <= set(("P0", "P1", "P2", "P3")):
+    if "P2_K3" not in names:
+        require(x["config"]["topk"] == y["config"]["topk"], "Unmatched K")
+    if x["name"] in FULL and y["name"] in FULL and {x["name"], y["name"]} <= set(("P0", "P1", "P2", "P3", "P2_K3")):
         require(x["identity"]["initialization"] == y["identity"]["initialization"], "Different initial weights")
     if x["name"] in SHORT or (x["config"]["screen"] and y["config"]["screen"]):
         require(x["config"]["crop"] == y["config"]["crop"], "Unmatched crop policy")
@@ -90,7 +147,8 @@ def comparison(x, y):
 
 def table(runs):
     rows = [
-        {k: v for k, v in r.items() if k not in ("path", "private", "identity", "config", "prediction")} for r in runs.values()
+        {k: v for k, v in r.items() if k not in ("path", "private", "identity", "config", "prediction", "localization")}
+        for r in runs.values()
     ]
     if not rows:
         return pd.DataFrame()
@@ -127,7 +185,11 @@ def compare(runs, dest, calibrate=False):
             refs.append("P1")
         if n == "P2" or (n == "P4" and c["local"]):
             refs.append("P3" if n == "P2" else "P2")
-        if n in ("L1", "X1"):
+        if n == "P2_K3":
+            refs.append("P2")
+        if n in ("L1", "L2"):
+            refs = [c["encoder"]]
+        if n == "X1":
             refs.append(c["encoder"])
         if n in ("H2", "H3"):
             refs.extend([c["encoder"], c["second"]])
@@ -143,6 +205,11 @@ def compare(runs, dest, calibrate=False):
             except ValueError as e:
                 decisions[label] = dict(decision="UNMATCHED", reason=str(e))
                 continue
+            if c["local"] and y["config"]["local"]:
+                try:
+                    decision["localization"] = localization_comparison(r, y)
+                except ValueError as e:
+                    decision["localization"] = str(e)
             decisions[label] = decision
             if r["prediction"] and y["prediction"]:
                 pairs[label] = (read_pred(r), read_pred(y))
@@ -181,3 +248,21 @@ def recommendation(runs):
         eligible=[r["name"] for r in candidates],
         confirmation_seeds=[s for s in (123, 2026) if (preferred["name"], s) in runs and ("P0", s) in runs],
     )
+
+
+def cost_options(output, local, config):
+    """Use complete, authenticated runs from distinct protocols for a matched hardware comparison."""
+    options = []
+    for protocol in {r["protocol"] for r in catalog(output) if r["experiment"] == config["name"] and r["seed"] == config["seed"]}:
+        run = records(output, local, protocol)[config["name"], config["seed"]]
+        if run["config"] != config:
+            continue
+        cost = load_json(run["path"] / "resource_usage.json")
+        if cost.get("units") and cost.get("end_to_end_s"):
+            ident = run["identity"]
+            match = digest(
+                [ident.get(k) for k in ("manifest", "split", "code", "initialization", "geometry", "versions", "cache")]
+                + [cost["private_backup"], cost["epochs"]]
+            )
+            options.append(dict(cost, match=match))
+    return options

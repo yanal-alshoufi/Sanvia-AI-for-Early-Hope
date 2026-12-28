@@ -49,7 +49,7 @@ def foreground(raw, margin):
 
 def prepare(raw, side, normalizer, pre, c):
     h, w = raw.shape
-    crop, area, fallback = foreground(raw, c["margin"])
+    crop, area, fallback = foreground(raw, c["margin"]) if c["crop"] else ([0, 0, w, h], 0.0, False)
     x, y, u, v = crop if c["crop"] else [0, 0, w, h]
     image = normalizer(raw[y:v, x:u])
     if c["window"] and np.any(image > 0):

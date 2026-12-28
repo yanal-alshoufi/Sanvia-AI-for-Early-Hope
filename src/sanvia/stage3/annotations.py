@@ -16,6 +16,11 @@ KEYS = ("study_id", "series_id", "image_id", "laterality", "view_position", "hei
 COORD = ("xmin", "ymin", "xmax", "ymax")
 
 
+def image_id(name):
+    stem, _, suffix = name.rpartition(".")
+    return stem if suffix.lower() in ("png", "dicom", "dcm") else name
+
+
 def annotation_rows(path, allowed, finding=False):
     with path.open(encoding="utf-8-sig", newline="") as f:
         rows = csv.DictReader(f)
@@ -24,7 +29,7 @@ def annotation_rows(path, allowed, finding=False):
         )
         require(need.issubset(rows.fieldnames or []), f"Check VinDr headers in {path.name}")
         for row in rows:
-            key = row["image_id"]
+            key = image_id(row["image_id"])
             if key not in allowed:
                 continue
             study, series, side, view = allowed[key][:4]
@@ -45,7 +50,7 @@ def projection(w, h, pw, ph, mode, flip):
     return np.array([[-sx if flip else sx, 0, pw - dx if flip else dx], [0, sy, dy], [0, 0, 1.0]])
 
 
-def annotations(td, mode="stretch", flip_side=None):
+def annotations(td, mode="stretch", flip_side=None, **options):
     validate(td)
     root, paths = td.extras["root"], td.extras["paths"]
     breast, findings = [root / paths[k + "_annotations_csv"] for k in ("breast", "finding")]
@@ -68,6 +73,11 @@ def annotations(td, mode="stretch", flip_side=None):
         dims[key] = (int(r["width"]), int(r["height"]))
         require(min(dims[key]) > 0, "Invalid reference dimensions")
     require(dims.keys() == allowed.keys(), "Missing breast metadata")
+    if mode == "mammo_clip_verified":
+        from .spatial import corrected
+
+        require(flip_side is None, "Reference already includes its own orientation")
+        return corrected(td, allowed, dims, breast, findings, **options)
     stats = Counter()
     kinds = Counter()
     boxes = defaultdict(list)
