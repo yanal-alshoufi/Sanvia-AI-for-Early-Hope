@@ -64,7 +64,16 @@ def show(obj):
 
 class Workflow:
     def __init__(
-        self, drive, local, protocol="primary", projection="stretch", flip_side=None, *, approve_spatial=False, **sources
+        self,
+        drive,
+        local,
+        protocol="primary",
+        projection="stretch",
+        flip_side=None,
+        *,
+        approve_spatial=False,
+        reference_csv=None,
+        **sources,
     ):
         self.drive = Path(drive)
         self.local = Path(local)
@@ -79,7 +88,9 @@ class Workflow:
         self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         self.td = reviewed(self.drive)
         self.approve_spatial = approve_spatial
-        self.boxes, self.audit = annotations(self.td, projection, flip_side, private=self.local / "private", **sources)
+        self.boxes, self.audit = annotations(
+            self.td, projection, flip_side, private=self.local / "private", local=reference_csv, **sources
+        )
         self.protocol = digest([protocol, self.td.dataset_manifest_hash, self.td.split_id, self.code])
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         save_json(
