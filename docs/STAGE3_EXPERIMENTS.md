@@ -23,6 +23,8 @@ All rows below start at 384 × 384 and seed 42. **Full** means at most 14 epochs
 | H3 | Bidirectional spatial interaction helps | H2 | Same encoder pair | Selected pair | Head | M, G | Conditional |
 | X1 | Isolate cross-view attention without hybrid | H0 | Same CNN and class objective | Selected CNN | Head | M, G | Optional |
 | L1 | Ordinal distances reduce large errors | L0 | Same classifier and data | Selected CNN | Head | M + ordinal MAE, G | 5 |
+| L2 | Effective-number focal BI-RADS loss, γ = 2, β = 0.999 | L0 | Same density task, CNN and features | Selected CNN | Head | M, G | Optional |
+| P2_K3 | Three proposals per view | P2 | Everything except K | F0 shared | Full | M + Loc | After P2 |
 | P3 | Isolate explicit box supervision | P2 | Same architecture and patch policy | F0 shared | Full | M + Loc, paired P2−P3 | Conditional |
 | P4 | Transfer one promising screened design | Best matched full comparator | Same schedule and global inputs | Promoted arm | Full | M, G | Conditional |
 | CONFIRM | Quantify variation by seed | Matched P0 | Candidate identity and schedule | Locked pair of runs | 4 full | M, paired intervals and seed SD | Last |
@@ -31,9 +33,9 @@ P2−P0/P1 estimates the joint intervention. P2−P3 estimates the supervised sp
 
 ## Gates and analysis
 
-Require +0.01 absolute BI-RADS Macro F1, nondecreasing class-4 recall and grouped sensitivity, and declines no greater than 0.02 in specificity or density F1. The initial configurable cost ceiling is 3× the matched run time. This engineering choice is editable in [base.yaml](../configs/stage3/base.yaml). The cost comparison charges measured feature extraction once per candidate even when reused, preventing warm-cache artifacts from deciding selection. A sensitivity gain of 0.05 with no BI-RADS loss can trigger documented REVIEW. All failed gates remain visible. A failed integrity, non-finite update, collapsed attention or invalid completion blocks qualification. Corrected AMP overflow retries are logged.
+Require +0.01 absolute BI-RADS Macro F1, nondecreasing recalls 3–5 and grouped sensitivity, no increase in false negatives or severe ordinal errors, and declines no greater than 0.02 in specificity or density F1. The initial configurable cost ceiling is 3× the matched run time. This engineering choice is editable in [base.yaml](../configs/stage3/base.yaml). The cost report includes actual extraction or cache reuse. Compare like cache conditions. A sensitivity gain of 0.05 with no BI-RADS loss can trigger documented REVIEW. All failed gates remain visible. A failed integrity, non-finite update, collapsed attention or invalid completion blocks qualification. Corrected AMP overflow retries are logged.
 
-COMPARE rejects unmatched settings, summarizes seeds, and calculates paired intervals when both private prediction files exist. The seed-42 recommendation is exploratory and favors the faster eligible model within one absolute F1 point of the best. It cannot select a clinical model. Recheck same-seed P0 contrasts across all three seeds before a final research choice. The 7–9 full-run count assumes promotion and both extra seeds. With no promotion, finish after the necessary core and ablation runs. Missing or invalid results count as unfinished.
+COMPARE rejects unmatched settings, summarizes seeds, and calculates paired intervals when both private prediction files exist. The seed-42 recommendation is exploratory and favors the faster eligible model within one absolute F1 point of the best. It cannot select a clinical model. Recheck same-seed P0 contrasts across all three seeds before a final research choice. Each confirmation pair uses the same selected candidate and a matched P0. With no promotion, finish after the necessary core and ablation runs. Missing or invalid results count as unfinished.
 
 ## Research objectives only
 

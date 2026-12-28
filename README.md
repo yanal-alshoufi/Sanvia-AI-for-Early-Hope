@@ -2,6 +2,8 @@
 
 [Open Stage 3 in Google Colab](https://colab.research.google.com/github/yanal-alshoufi/Sanvia-AI-for-Early-Hope/blob/stage3-sanvia-architecture/notebooks/Sanvia_Stage3_Architecture.ipynb) · [دليل التشغيل](docs/STAGE3_COLAB_GUIDE.md) · [Verification ledger](docs/STAGE3_IMPLEMENTATION_STATUS.md)
 
+[Corrective workflow](docs/STAGE3_CORRECTIONS.md) · [Spatial supervision](docs/STAGE3_SPATIAL_SUPERVISION.md) · [Annotation evidence](docs/STAGE3_ANNOTATION_VALIDATION.md)
+
 Start with **CHECK** in a private runtime. The paired CC/MLO study uses only reviewed VinDr development data. P0 is the first matched reference. Never approve lesion supervision from numeric round trips alone. No Stage 3 real training result is reported here.
 
 [Methodology and historical evidence](docs/STAGE3_METHODOLOGY.md) · [Experiment registry](docs/STAGE3_EXPERIMENTS.md) · [Compute](docs/STAGE3_PERFORMANCE.md) · [Recovery and privacy](docs/STAGE3_RECOVERY.md)

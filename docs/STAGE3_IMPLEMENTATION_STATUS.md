@@ -1,6 +1,10 @@
 # Stage 3 · Verification ledger
 
-## Lineage
+## Corrective revision
+
+The active notebook pins `8995421a2a9e58202bb6f241187e25966c4145b6`. See the [current workflow](STAGE3_CORRECTIONS.md) and [development replay](STAGE3_ANNOTATION_VALIDATION.md). The following historical ledger describes the earlier delivery only.
+
+## Earlier lineage
 
 Parent branch **stage2b-adaptation-comparison**, commit `f54f7efc5025d3c37a2812f34a30bd03e00af36b`. New branch **stage3-sanvia-architecture**. The notebook checks out the immutable implementation revision `c1307bc225cd14841eb19dcd1bd479aaf4b1ca11`. The delivery commit additionally contains the notebook, documentation and test import isolation. Code and configuration at the pinned revision agree with the delivery tree.
 
@@ -33,13 +37,13 @@ Only the new branch's copy of the old Stage 2B notebook excludes newly added sta
 Use the delivery branch for these commands. Install CPU or CUDA builds of torch and torchvision appropriate to the runtime before installing the project dependencies.
 
 ```sh
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-cpu.txt
 python -m pip install -e . --no-deps
 python -m compileall -q src tests scripts
 ruff check src tests scripts
 ruff format --check src tests scripts
-python -m pytest -q tests/stage3
-python -m pytest -q --ignore=tests/stage3
+python -m sanvia.stage3.environment
+python -m pytest -q
 ```
 
 All automated tests use synthetic fixtures or architecture-only weights. The separate development metadata checks and pretrained model smoke passes are outside CI. Keep notebook copies with outputs, local caches, credentials and all patient-level files private.

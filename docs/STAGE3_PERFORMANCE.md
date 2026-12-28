@@ -25,3 +25,17 @@ The cache key includes the reviewed manifest, split, source checksum, sample or 
 | F4 | timm convnextv2_base.fcmae_ft_in1k | FCMAE and ImageNet-1K fine tuning | 1024 |
 
 The same three ImageNet channel statistics are checked at construction. The experiment keeps the reviewed letterbox and 384 input instead of each source recipe's natural-image crop. FCMAE objectives, schedules, capacity and source transforms confound pure architecture attribution. The exact weight URL or Hub ID, parameter counts, map widths, preprocessing recipe and encoder tensor checksum are saved. Failed downloads stop the run. No authentication token belongs in a notebook cell.
+
+## Corrective measurements
+
+Actual trainable counts from CPU architecture construction without pretrained downloads follow. The normalization counts refer to the encoder alone. The parameter counts include heads.
+
+| Epochs | Blocks | Trainable norms | Transition modules | P0 parameters | P2 parameters |
+|---|---:|---:|---|---:|---:|
+| 1–2 | 0 | 0 | None | 793,049 | 1,639,642 |
+| 3–5 | 3 | 5 | body.6 | 16,265,177 | 17,111,770 |
+| 6–14 | 12 | 15 | body.4 and body.6 | 27,378,137 | 28,224,730 |
+
+A local CPU microbenchmark used eight synthetic 912 × 1520 uint8 memory maps, 24 × 24 scores, seed 42, 256-pixel patches and 25 timed calls per method following an equivalence check. Median milliseconds for the original and batched sort and coordinate projection were 5.21 and 5.14 for K=1, 18.39 and 16.31 for K=3. Crops, order, owner indices and regions agreed exactly for this fixture. Shared CPU load, warm pages and constant pixels limit interpretation. No GPU throughput or cost inference follows.
+
+Use the same settings and cache state on T4 and A100 in separate named protocols. Record the actual units per hour. Compare synchronized estimates separately from completed wall time. The latter includes staging, feature preparation, probe, training, validation, epoch checkpoints and backup publication through report generation. Final aggregate mirroring, billing rounding and lost partial epochs are outside this measurement. Use uninterrupted matched runs for cost selection. The notebook requires comparable completed measurements before suggesting hardware.
