@@ -38,7 +38,7 @@ def sync(device):
 
 
 def probe(model, td, datasets, c, device):
-    phase(model, c, min(6, c["epochs"]))
+    status = phase(model, c, min(6, c["epochs"]))
     engine = Engine(model, c, td, device)
     train, val = [loader(ds, c, False) for ds in datasets]
     if device.type == "cuda":
@@ -79,6 +79,7 @@ def probe(model, td, datasets, c, device):
     rate = n / (data + compute)
     epoch = len(datasets[0]) / rate + len(datasets[1]) / val_rate
     return dict(
+        probe_active_blocks=[b["active"] for b in status["blocks"]],
         warmup_windows=warm,
         batches=batches,
         loading_s=data,

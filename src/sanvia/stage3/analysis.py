@@ -5,8 +5,8 @@ import pandas as pd
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.utils.io import load_json, save_json, sha256_file
 
-from .config import CNN, FULL, SHORT, digest
-from .evaluation import contrasts, evaluate, flat, promote, seed_table
+from .config import CNN, FULL, R1, SHORT, digest
+from .evaluation import contrasts, evaluate, flat, flat_keys, promote, seed_table
 
 
 def catalog(output):
@@ -29,6 +29,54 @@ def catalog(output):
     return rows
 
 
+def _aggregate(folder, ident):
+    require(folder.name == digest(ident) and ident["official_test_used"] is False, "Unknown result")
+    receipt = load_json(folder / "complete.json")
+    require(receipt["key"] == digest(ident) and receipt["checksum"] == digest(receipt["files"]), "Invalid receipt")
+    for f in ("metrics.json", "resource_usage.json", "config.json"):
+        require(sha256_file(folder / f) == receipt["files"][f], "Modified aggregate")
+    c = load_json(folder / "config.json")
+    require(c == ident["config"], "Config differs from run identity")
+    m = load_json(folder / "metrics.json")
+    resource = load_json(folder / "resource_usage.json")
+    return c, m, resource
+
+
+def _same_r1_settings(base, candidate):
+    return base == dict(candidate, name="P0", arm="P0")
+
+
+def historical_p0_delta(output, trial):
+    """Read only aggregate P0 evidence from the previous notebook pin. Never promote across revisions."""
+    require((trial["name"], trial["seed"]) == (R1, 42), "Expected P0-R1 at seed 42")
+    current = trial["identity"]
+    refs = []
+    for path in (output / "experiments" / "P0" / "42").glob("*/complete.json"):
+        ident = load_json(path.parent / "identity.json")
+        if ident["commit"] != "8995421a2a9e58202bb6f241187e25966c4145b6":
+            continue
+        if not all(ident[k] == current[k] for k in ("split", "manifest", "gpu", "precision", "versions", "initialization")):
+            continue
+        if not _same_r1_settings(ident["config"], trial["config"]):
+            continue
+        _, metrics, _ = _aggregate(path.parent, ident)
+        require(
+            metrics["selection"] == trial["selection"] == "best_birads" and metrics["official_test_used"] is False,
+            "Unmatched selection",
+        )
+        refs.append((path.parent.name, flat(metrics)))
+    if len(refs) != 1:
+        return dict(status="No unique comparable archived P0", matches=len(refs))
+    key, base = refs[0]
+    return dict(
+        status="Descriptive only across revisions",
+        reference=key,
+        candidate=digest(current),
+        delta={k: trial[k] - base[k] for k in (*flat_keys(), "severe", "false_negatives")},
+        official_test_used=False,
+    )
+
+
 def records(output, local, protocol):
     runs = {}
     for part in ("screening", "experiments"):
@@ -37,16 +85,9 @@ def records(output, local, protocol):
             ident = load_json(folder / "identity.json")
             if ident["protocol"] != protocol:
                 continue
-            require(folder.name == digest(ident) and ident["official_test_used"] is False, "Unknown result")
-            receipt = load_json(marker)
-            require(receipt["key"] == digest(ident) and receipt["checksum"] == digest(receipt["files"]), "Invalid receipt")
-            for f in ("metrics.json", "resource_usage.json", "config.json"):
-                require(sha256_file(folder / f) == receipt["files"][f], "Modified aggregate")
-            c = ident["config"]
+            c, m, resource = _aggregate(folder, ident)
             name, seed = c["name"], c["seed"]
             require((name, seed) not in runs, "Ambiguous result within protocol")
-            m = load_json(folder / "metrics.json")
-            resource = load_json(folder / "resource_usage.json")
             private = local / folder.relative_to(output)
             prediction = None
             for source in (private, folder):
@@ -96,6 +137,10 @@ def localization_comparison(x, y):
 def comparison(x, y):
     require(x.get("selection") == y.get("selection") == "best_birads", "Require BI-RADS-selected results")
     names = {x["name"], y["name"]}
+    if names == {"P0", R1}:
+        base, trial = (x, y) if x["name"] == "P0" else (y, x)
+        require(_same_r1_settings(base["config"], trial["config"]), "Unmatched P0-R1 settings")
+        require(base["identity"]["cache"] == trial["identity"]["cache"], "Unmatched P0-R1 inputs")
     if names in ({"P2", "P3"}, {"P2", "P2_K3"}):
         ignored = {"name", "arm", "topk" if "P2_K3" in names else "supervise"}
         require(all(y["config"].get(k) == v for k, v in x["config"].items() if k not in ignored), "Unmatched local ablation")
@@ -138,7 +183,7 @@ def comparison(x, y):
         require(x["config"][k] == y["config"][k], f"Unmatched {k}")
     if "P2_K3" not in names:
         require(x["config"]["topk"] == y["config"]["topk"], "Unmatched K")
-    if x["name"] in FULL and y["name"] in FULL and {x["name"], y["name"]} <= set(("P0", "P1", "P2", "P3", "P2_K3")):
+    if x["name"] in FULL and y["name"] in FULL and {x["name"], y["name"]} <= {"P0", R1, "P1", "P2", "P3", "P2_K3"}:
         require(x["identity"]["initialization"] == y["identity"]["initialization"], "Different initial weights")
     if x["name"] in SHORT or (x["config"]["screen"] and y["config"]["screen"]):
         require(x["config"]["crop"] == y["config"]["crop"], "Unmatched crop policy")

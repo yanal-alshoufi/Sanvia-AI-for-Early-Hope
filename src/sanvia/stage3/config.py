@@ -6,7 +6,8 @@ from sanvia.stage2.stage1_artifacts import require
 from sanvia.utils.config import config_hash
 
 ROOT = Path(__file__).resolve().parents[3]
-FULL = ("P0", "P1", "P2", "P3", "P4", "P2_K3")
+R1 = "P0-R1"
+FULL = ("P0", "P1", "P2", "P3", "P4", "P2_K3", R1)
 CNN = ("F0", "F1", "F4")
 SWIN = ("F2", "F3")
 SHORT = ("S0", "S1", "S2", "S3", "S4")
@@ -33,6 +34,9 @@ def digest(data):
 def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, local_advanced=False, **changes):
     c = yaml.safe_load((ROOT / "configs/stage3/base.yaml").read_text())
     require(set(changes) <= set(c), "Unknown protocol options")
+    if name == R1:
+        # Match the completed T4 P0 run when called outside Colab.
+        c.update(physical=16, precision="fp16")
     c.update(changes)
     require(name in FULL + SCREEN and accepted in ("P0", "P1") and cnn in CNN and swin in SWIN, "Invalid experiment or family")
     require(seed in (42, 123, 2026) and (seed == 42 or name in FULL), "Invalid seed")
@@ -78,7 +82,7 @@ def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, lo
         ordinal=arm == "L1",
         local=local,
         supervise=local and name != "P3",
-        crop=name == "P1" or (name != "P0" and accepted == "P1"),
+        crop=name == "P1" or (name not in ("P0", R1) and accepted == "P1"),
         official_test_used=False,
     )
     if name in SCREEN:

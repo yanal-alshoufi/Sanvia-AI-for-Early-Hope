@@ -16,11 +16,11 @@ from sanvia.training.checkpointing import save_checkpoint
 from sanvia.utils.io import load_json, save_json, sha256_file, to_jsonable
 from sanvia.utils.seed import set_global_seed
 
-from .analysis import catalog, compare, comparison, records, table
+from .analysis import catalog, compare, comparison, historical_p0_delta, records, table
 from .annotations import annotations
 from .backbones import timm
 from .checkpointing import Journal, completed
-from .config import FULL, MODES, ROOT, SCREEN, SHORT, digest
+from .config import FULL, MODES, R1, ROOT, SCREEN, SHORT, digest
 from .dataset import Pairs, build, loader
 from .engine import Engine, amp_type
 from .integrity import reviewed
@@ -116,6 +116,16 @@ class Workflow:
             dest = self.output / "comparisons" / self.protocol
             dest.mkdir(exist_ok=True, parents=True)
             df.to_csv(dest / "comparison.csv", index=False)
+            if (R1, 42) in self.runs and ("P0", 42) not in self.runs:
+                # The user retained aggregate results only. A historical baseline
+                # must never enter the current protocol's promotion decisions.
+                try:
+                    summary = historical_p0_delta(self.output, self.runs[R1, 42])
+                except (KeyError, ValueError, OSError) as exc:
+                    print("Archived P0 comparison unavailable", exc)
+                else:
+                    save_json(summary, dest / "P0-R1_vs_archived_P0.json")
+                    show(summary)
         return df
 
     def check(self):

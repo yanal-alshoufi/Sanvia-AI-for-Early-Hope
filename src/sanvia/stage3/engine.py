@@ -10,20 +10,26 @@ from tqdm.auto import tqdm
 
 from sanvia.stage2.stage1_artifacts import require
 
+from .config import R1
 from .evaluation import TASKS, evaluate
 from .localization import localization, stratified
 from .losses import denominators, effective_weights, loss
 
 
 def phase(model, c, epoch):
-    count = 0 if c["screen"] or epoch <= 2 else 1 if epoch <= 5 else 2
+    stage = 0 if c["screen"] or epoch <= 2 else 1 if epoch <= 5 else 2
+    # Keep the phase ID and optimizer schedule shared with P0. Four F0
+    # stages start at body[0], including the stem and all downsamplers.
+    full = stage == 2 and c["name"] == R1
     for net in model.encoders:
-        net.set_phase(count)
+        net.set_phase(len(net.depths) if full else stage)
+        if full:
+            require(all(p.requires_grad for p in net.parameters()), "P0-R1 encoder is partially frozen")
     model.train()
     total = sum(p.numel() for p in model.parameters())
     active = sum(p.numel() for p in model.parameters() if p.requires_grad)
     return dict(
-        phase=count,
+        phase=stage,
         trainable=active,
         frozen=total - active,
         percent=100 * active / total,
@@ -41,7 +47,7 @@ def phase(model, c, epoch):
                     if ("downsample" in name or name in ("body.2", "body.4", "body.6") and n.arm in ("F0", "F2", "F3"))
                     and any(p.requires_grad for p in m.parameters())
                 ],
-                active=sum(n.depths[-count:]) if count else 0,
+                active=sum(n.depths) if full else sum(n.depths[-stage:]) if stage else 0,
                 parameters=sum(p.numel() for p in n.parameters() if p.requires_grad),
             )
             for n in model.encoders
