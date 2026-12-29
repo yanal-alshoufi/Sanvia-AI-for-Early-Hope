@@ -4,12 +4,13 @@ The executable registry is in [config.py](../src/sanvia/stage3/config.py). Set c
 
 ## Design
 
-All rows below start at 384 × 384 and seed 42. **Full** means at most 14 epochs with the same optimizer, effective batch and augmentation. P0-R1 changes the last unfreezing step. **Head** means five epochs with evaluation-mode frozen encoders and deterministic representations only. **M** means BI-RADS Macro F1 plus density, class recalls, grouped suspicion metrics and cost. **Loc** adds pointing, top-k recall, coverage and IoU when alignment is approved. **G** denotes the promotion policy below.
+All rows below start at 384 × 384 and seed 42. **Full** means at most 14 epochs with the same optimizer, effective batch and augmentation. P0-R1 and P0-R2 unfreeze the whole backbone in the last phase. **Head** means five epochs with evaluation-mode frozen encoders and deterministic representations only. **M** means BI-RADS Macro F1 plus density, class recalls, grouped suspicion metrics and cost. **Loc** adds pointing, top-k recall, coverage and IoU when alignment is approved. **G** denotes the promotion policy below.
 
 | ID | Hypothesis and change | Reference | Held fixed | Encoder | Budget | Measures and gate | Priority |
 |---|---|---|---|---|---|---|---|
 | P0 | New schedule provides a matched baseline | Historical A0 descriptive only | Original fusion and preprocessing | F0 | Full | M, anchor | 1 |
 | P0-R1 | Unfreeze the full encoder at epoch 6 | P0 | Input, loss, seed, batch, LR schedule and selection | F0 | Full | M, G within revision | 1a |
+| P0-R2 | Final combined schedule, encoder LR 2e-5 and slower cosine decay for both groups | P0-R1 | Unfreezing, input, loss, batch, seed, head base LR and selection | F0 | Full | M, G within revision | 1b |
 | P1 | Less background preserves information | P0 | Everything except crop | F0 | Full | M, G | 2 |
 | P2 | Native patches and localization help small findings | Accepted P0 or P1 | Base preprocessing and class loss | F0 shared | Full | M + Loc, G | 3 after alignment |
 | F0 | ImageNet reference of frozen screen | None | Matched head | ConvNeXt-Tiny | Head | M, anchor | 4 |
@@ -56,3 +57,9 @@ These values never change membership, labels, threshold definitions, checkpoint 
 P0-R1 starts from the same ImageNet initialization as P0. Its frozen and last-stage phases cover epochs 1–2 and 3–5. From epoch 6 it enables gradients for the stem, all 18 blocks, downsampling layers and final normalization. P0 retains 12 active blocks. Both runs use the same optimizer throughout. The probe uses the epoch-6 configuration.
 
 For matched comparisons, use 384 pixels, physical and effective batch 16, FP16, seed 42, and the same code revision for both arms. A new revision has a distinct protocol. When a same-protocol P0 is absent, a single compatible P0 aggregate from the previous notebook pin can provide descriptive differences. This requires matching data and split, initialization, GPU, precision, library versions, selection and configuration apart from experiment identifiers. The archive reader checks the completion receipt and aggregate checksums. It does not read weights or individual predictions. The archived result stays outside promotion, confirmation and paired inference.
+
+## P0-R2 final run
+
+Select only P0-R2. The model starts from ImageNet, with seed 42, FP16, 384 pixels and physical/effective batch 16. The P0-R1 unfreezing phases remain intact. The base encoder LR is 2e-5 and the head base LR is 3e-4. Both groups use a one-epoch warm-up and a cosine horizon of 20 epochs. The fit is still capped at 14 epochs, with the existing early stopping policy. At the end of all 14 epochs the multiplier is approximately 0.23426. The budget and the horizon are separate fields in the run identity.
+
+The contrast estimates the combined effect of base encoder rate and slower decay. A single matching P0-R1 aggregate from pin 273dd37 can provide a descriptive difference without any weights, paired predictions or retraining. Within a single code revision, P0-R2 comparisons and optional confirmation use P0-R1 as the control. Both the rate and horizon are checked. Historical evidence cannot authorize confirmation.
