@@ -1,0 +1,51 @@
+schema: stage3b-v1
+resolution: 384
+physical: 16
+effective: 16
+workers: 2
+prefetch: 2
+chunk: 128
+precision: auto
+channels_last: false
+epochs: 14
+head_lr: 0.0003
+encoder_lr: 0.00001
+decay: 0.0001
+clip: 1.0
+patience: 4
+warm_frozen: 2
+transition: 6
+schedule: standard
+pre: PRE0
+aug: AUG1
+share: false
+margin: 0.05
+patch: 256
+nms: 0.3
+beta: 0.999
+gamma: 2.0
+density_loss: sqrt
+density_weight: 0.5
+ordinal_weight: 0.1
+aux_weight: 0.3
+localization_weight: 0.2
+repeat_fraction: 0.25
+backup_interval: 2
+benchmark_batches: 30
+augmentation:
+  rotation_degrees: 3.0
+  translate_fraction: 0.015
+  scale_range: [0.97, 1.0]
+  brightness_range: [0.95, 1.05]
+  gamma_range: [0.95, 1.05]
+  contrast_range: [1.0, 1.0]
+  gaussian_noise_std: 0.0
+  p_geometric: 0.5
+  p_photometric: 0.5
+  p_noise: 0.0
+promotion:
+  gain: 0.01
+  followup_drop: 0.02
+  specificity_drop: 0.02
+  density_drop: 0.02
+  max_cost_ratio: 3.0

@@ -94,3 +94,6 @@ SANVIA_Stage3_Work/
 *token*.json
 *manifest*.json
 *.executed.ipynb
+
+SANVIA_Stage3B_Results/
+SANVIA_Stage3B_Work/
