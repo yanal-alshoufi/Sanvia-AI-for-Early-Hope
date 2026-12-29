@@ -95,3 +95,38 @@ def test_r1_aggregate_reference_and_strict_matching(setup, tmp_path):
     (base["path"] / "metrics.json").write_text("{}")
     with pytest.raises(ValueError, match="Modified aggregate"):
         historical_p0_delta(root, trial)
+
+
+def test_colab_r1_dispatch_only(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import nbformat
+
+    from sanvia.stage3.config import ROOT
+
+    monkeypatch.chdir(ROOT)
+    monkeypatch.delenv("COLAB_RELEASE_TAG", raising=False)
+    monkeypatch.delitem(sys.modules, "google.colab", raising=False)
+    nb = nbformat.read(ROOT / "notebooks/Sanvia_Stage3_Architecture.ipynb", as_version=4)
+    cells = {c.id: c.source for c in nb.cells if c.cell_type == "code"}
+    env, calls = {}, []
+    exec(cells["sanvia3-02"], env)
+    assert env["MODE"] == "CHECK" and env["EXPERIMENT"] == "P0" and env["EXPERIMENTS"] == []
+    assert not any(env[k] for k in ("START_TRAINING", "ENABLE_PRIVATE_BACKUP", "APPROVE_PRIVATE_BACKUP", "COMPARE_P0_BATCHES"))
+    env.update(MODE="TRAIN", EXPERIMENT=R1, START_TRAINING=True)
+    exec(cells["sanvia3-03"], env)
+    env.update(
+        DRIVE=ROOT,
+        Workflow=lambda *_args, **_kw: SimpleNamespace(
+            check=lambda: None, td=None, protocol="mock", run=lambda c, **kw: calls.append((c, kw))
+        ),
+        space=lambda *_: 0,
+    )
+    for key, src in cells.items():
+        if key not in ("sanvia3-02", "sanvia3-03", "sanvia3-05"):
+            exec(src, env)
+    assert len(calls) == 1
+    c, kw = calls[0]
+    assert c == plan(R1) and kw["mode"] == "TRAIN" and kw["approval"]
+    assert not kw["backup"] and not kw["backup_ok"] and not c["official_test_used"]

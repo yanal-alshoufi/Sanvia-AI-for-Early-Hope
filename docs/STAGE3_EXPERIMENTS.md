@@ -4,11 +4,12 @@ The executable registry is in [config.py](../src/sanvia/stage3/config.py). Set c
 
 ## Design
 
-All rows below start at 384 × 384 and seed 42. **Full** means at most 14 epochs with the same optimizer, effective batch, augmentation and transitions. **Head** means five epochs with evaluation-mode frozen encoders and deterministic representations only. **M** means BI-RADS Macro F1 plus density, class recalls, grouped suspicion metrics and cost. **Loc** adds pointing, top-k recall, coverage and IoU when alignment is approved. **G** denotes the promotion policy below.
+All rows below start at 384 × 384 and seed 42. **Full** means at most 14 epochs with the same optimizer, effective batch and augmentation. P0-R1 changes the last unfreezing step. **Head** means five epochs with evaluation-mode frozen encoders and deterministic representations only. **M** means BI-RADS Macro F1 plus density, class recalls, grouped suspicion metrics and cost. **Loc** adds pointing, top-k recall, coverage and IoU when alignment is approved. **G** denotes the promotion policy below.
 
 | ID | Hypothesis and change | Reference | Held fixed | Encoder | Budget | Measures and gate | Priority |
 |---|---|---|---|---|---|---|---|
 | P0 | New schedule provides a matched baseline | Historical A0 descriptive only | Original fusion and preprocessing | F0 | Full | M, anchor | 1 |
+| P0-R1 | Unfreeze the full encoder at epoch 6 | P0 | Input, loss, seed, batch, LR schedule and selection | F0 | Full | M, G within revision | 1a |
 | P1 | Less background preserves information | P0 | Everything except crop | F0 | Full | M, G | 2 |
 | P2 | Native patches and localization help small findings | Accepted P0 or P1 | Base preprocessing and class loss | F0 shared | Full | M + Loc, G | 3 after alignment |
 | F0 | ImageNet reference of frozen screen | None | Matched head | ConvNeXt-Tiny | Head | M, anchor | 4 |
@@ -49,3 +50,9 @@ COMPARE rejects unmatched settings, summarizes seeds, and calculates paired inte
 | Density Macro F1 | 70% | 75% |
 
 These values never change membership, labels, threshold definitions, checkpoint selection or stopping rules. Report regressions and uncertainty alongside any gains.
+
+## P0-R1 comparison
+
+P0-R1 starts from the same ImageNet initialization as P0. Its frozen and last-stage phases cover epochs 1–2 and 3–5. From epoch 6 it enables gradients for the stem, all 18 blocks, downsampling layers and final normalization. P0 retains 12 active blocks. Both runs use the same optimizer throughout. The probe uses the epoch-6 configuration.
+
+For matched comparisons, use 384 pixels, physical and effective batch 16, FP16, seed 42, and the same code revision for both arms. A new revision has a distinct protocol. When a same-protocol P0 is absent, a single compatible P0 aggregate from the previous notebook pin can provide descriptive differences. This requires matching data and split, initialization, GPU, precision, library versions, selection and configuration apart from experiment identifiers. The archive reader checks the completion receipt and aggregate checksums. It does not read weights or individual predictions. The archived result stays outside promotion, confirmation and paired inference.
