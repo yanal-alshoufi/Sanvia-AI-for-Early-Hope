@@ -5,7 +5,7 @@ import pandas as pd
 from sanvia.stage2.stage1_artifacts import require
 from sanvia.utils.io import load_json, save_json, sha256_file
 
-from .config import CNN, FULL, R1, SHORT, digest
+from .config import CNN, FULL, R1, R2, R2_HORIZON, REVISION_LRS, SHORT, digest, full_reference
 from .evaluation import contrasts, evaluate, flat, flat_keys, promote, seed_table
 
 
@@ -42,22 +42,36 @@ def _aggregate(folder, ident):
     return c, m, resource
 
 
-def _same_r1_settings(base, candidate):
-    return base == dict(candidate, name="P0", arm="P0")
+# Frozen source pins that produced the earlier aggregate-only controls.
+ARCHIVED_CONTROLS = {
+    "P0": "8995421a2a9e58202bb6f241187e25966c4145b6",
+    R1: "273dd37f1958649bcb1a96a8c1211c1a4ba6e680",
+}
+
+
+def _same_revision_settings(base, candidate, ref):
+    name = candidate["name"]
+    expected = dict(candidate, name=ref, arm=ref)
+    if name == R2 and expected.pop("cosine_horizon", None) != R2_HORIZON:
+        return False
+    if ref in REVISION_LRS:
+        expected["encoder_lr"] = REVISION_LRS[ref]
+    return candidate["arm"] == name and candidate["encoder_lr"] == REVISION_LRS[name] and base == expected
 
 
 def historical_p0_delta(output, trial):
-    """Read only aggregate P0 evidence from the previous notebook pin. Never promote across revisions."""
-    require((trial["name"], trial["seed"]) == (R1, 42), "Expected P0-R1 at seed 42")
+    """Read only the prior P0-family control's aggregate evidence. Never promote across revisions."""
+    require(trial["name"] in REVISION_LRS and trial["seed"] == 42, "Expected a P0 revision at seed 42")
+    ref = full_reference(trial["name"])
     current = trial["identity"]
     refs = []
-    for path in (output / "experiments" / "P0" / "42").glob("*/complete.json"):
+    for path in (output / "experiments" / ref / "42").glob("*/complete.json"):
         ident = load_json(path.parent / "identity.json")
-        if ident["commit"] != "8995421a2a9e58202bb6f241187e25966c4145b6":
+        if ident["commit"] != ARCHIVED_CONTROLS[ref]:
             continue
         if not all(ident[k] == current[k] for k in ("split", "manifest", "gpu", "precision", "versions", "initialization")):
             continue
-        if not _same_r1_settings(ident["config"], trial["config"]):
+        if not _same_revision_settings(ident["config"], trial["config"], ref):
             continue
         _, metrics, _ = _aggregate(path.parent, ident)
         require(
@@ -66,10 +80,11 @@ def historical_p0_delta(output, trial):
         )
         refs.append((path.parent.name, flat(metrics)))
     if len(refs) != 1:
-        return dict(status="No unique comparable archived P0", matches=len(refs))
+        return dict(status=f"No unique comparable archived {ref}", matches=len(refs))
     key, base = refs[0]
     return dict(
         status="Descriptive only across revisions",
+        contrast=f"{trial['name']} minus {ref}",
         reference=key,
         candidate=digest(current),
         delta={k: trial[k] - base[k] for k in (*flat_keys(), "severe", "false_negatives")},
@@ -137,10 +152,13 @@ def localization_comparison(x, y):
 def comparison(x, y):
     require(x.get("selection") == y.get("selection") == "best_birads", "Require BI-RADS-selected results")
     names = {x["name"], y["name"]}
-    if names == {"P0", R1}:
-        base, trial = (x, y) if x["name"] == "P0" else (y, x)
-        require(_same_r1_settings(base["config"], trial["config"]), "Unmatched P0-R1 settings")
-        require(base["identity"]["cache"] == trial["identity"]["cache"], "Unmatched P0-R1 inputs")
+    if R2 in names:
+        require(names == {R1, R2}, "P0-R2 requires P0-R1 as its control")
+    if names in ({"P0", R1}, {R1, R2}):
+        trial, base = (x, y) if full_reference(x["name"]) == y["name"] else (y, x)
+        candidate = trial["name"]
+        require(_same_revision_settings(base["config"], trial["config"], base["name"]), f"Unmatched {candidate} settings")
+        require(base["identity"]["cache"] == trial["identity"]["cache"], f"Unmatched {candidate} inputs")
     if names in ({"P2", "P3"}, {"P2", "P2_K3"}):
         ignored = {"name", "arm", "topk" if "P2_K3" in names else "supervise"}
         require(all(y["config"].get(k) == v for k, v in x["config"].items() if k not in ignored), "Unmatched local ablation")
@@ -171,7 +189,6 @@ def comparison(x, y):
         "nms",
         "channels_last",
         "head_lr",
-        "encoder_lr",
         "decay",
         "clip",
         "patience",
@@ -181,9 +198,11 @@ def comparison(x, y):
         "localization_weight",
     ):
         require(x["config"][k] == y["config"][k], f"Unmatched {k}")
+    if names != {R1, R2}:
+        require(x["config"]["encoder_lr"] == y["config"]["encoder_lr"], "Unmatched encoder_lr")
     if "P2_K3" not in names:
         require(x["config"]["topk"] == y["config"]["topk"], "Unmatched K")
-    if x["name"] in FULL and y["name"] in FULL and {x["name"], y["name"]} <= {"P0", R1, "P1", "P2", "P3", "P2_K3"}:
+    if names <= {"P0", *REVISION_LRS, "P1", "P2", "P3", "P2_K3"}:
         require(x["identity"]["initialization"] == y["identity"]["initialization"], "Different initial weights")
     if x["name"] in SHORT or (x["config"]["screen"] and y["config"]["screen"]):
         require(x["config"]["crop"] == y["config"]["crop"], "Unmatched crop policy")
@@ -222,7 +241,7 @@ def compare(runs, dest, calibrate=False):
     for (n, seed), r in runs.items():
         if calibrate and r["prediction"]:
             calibration[f"{n}-{seed}"] = evaluate(read_pred(r), True)["threshold_oof"]
-        refs = ["P0"] if n in FULL else ["S0"] if n in SHORT else ["F0"]
+        refs = [full_reference(n)] if n in FULL else ["S0"] if n in SHORT else ["F0"]
         if n in ("F3", "F4"):
             refs.append("F2" if n == "F3" else "F1")
         c = r["config"]
@@ -273,12 +292,13 @@ def compare(runs, dest, calibrate=False):
 
 def recommendation(runs):
     """Prefer the cheaper run within one point, with explicit single-seed caveat."""
-    if ("P0", 42) not in runs:
-        return dict(status="P0 required")
-    base = runs["P0", 42]
+    ref = R1 if (R2, 42) in runs and ("P0", 42) not in runs else "P0"
+    if (ref, 42) not in runs:
+        return dict(status=f"{ref} required")
+    base = runs[ref, 42]
     candidates = [base]
     for (n, seed), r in runs.items():
-        if seed != 42 or n not in FULL[1:]:
+        if seed != 42 or n not in FULL[1:] or full_reference(n) != ref:
             continue
         try:
             if comparison(r, base)["decision"] == "PROMOTE":
@@ -291,7 +311,7 @@ def recommendation(runs):
         status="Exploratory seed 42 only",
         preferred=preferred["name"],
         eligible=[r["name"] for r in candidates],
-        confirmation_seeds=[s for s in (123, 2026) if (preferred["name"], s) in runs and ("P0", s) in runs],
+        confirmation_seeds=[s for s in (123, 2026) if (preferred["name"], s) in runs and (ref, s) in runs],
     )
 
 

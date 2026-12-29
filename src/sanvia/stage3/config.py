@@ -7,7 +7,10 @@ from sanvia.utils.config import config_hash
 
 ROOT = Path(__file__).resolve().parents[3]
 R1 = "P0-R1"
-FULL = ("P0", "P1", "P2", "P3", "P4", "P2_K3", R1)
+R2 = "P0-R2"
+REVISION_LRS = {R1: 1e-5, R2: 2e-5}
+R2_HORIZON = 20
+FULL = ("P0", "P1", "P2", "P3", "P4", "P2_K3", *REVISION_LRS)
 CNN = ("F0", "F1", "F4")
 SWIN = ("F2", "F3")
 SHORT = ("S0", "S1", "S2", "S3", "S4")
@@ -31,13 +34,22 @@ def digest(data):
     return config_hash(data, 64)
 
 
+def full_reference(name):
+    """Compare the final rate and decay schedule with the full-unfreeze control."""
+    return R1 if name == R2 else "P0"
+
+
 def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, local_advanced=False, **changes):
     c = yaml.safe_load((ROOT / "configs/stage3/base.yaml").read_text())
     require(set(changes) <= set(c), "Unknown protocol options")
-    if name == R1:
+    if name in REVISION_LRS:
         # Match the completed T4 P0 run when called outside Colab.
-        c.update(physical=16, precision="fp16")
+        c.update(physical=16, precision="fp16", encoder_lr=REVISION_LRS[name])
+        require(changes.get("encoder_lr", c["encoder_lr"]) == c["encoder_lr"], "Fixed encoder LR for this experiment")
     c.update(changes)
+    if name == R2:
+        require(c["epochs"] <= R2_HORIZON, "Cosine horizon exceeded")
+        c["cosine_horizon"] = R2_HORIZON
     require(name in FULL + SCREEN and accepted in ("P0", "P1") and cnn in CNN and swin in SWIN, "Invalid experiment or family")
     require(seed in (42, 123, 2026) and (seed == 42 or name in FULL), "Invalid seed")
     require(
@@ -82,7 +94,7 @@ def plan(name, seed=42, *, accepted="P0", cnn="F0", swin="F2", advanced=None, lo
         ordinal=arm == "L1",
         local=local,
         supervise=local and name != "P3",
-        crop=name == "P1" or (name not in ("P0", R1) and accepted == "P1"),
+        crop=name == "P1" or (name not in ("P0", *REVISION_LRS) and accepted == "P1"),
         official_test_used=False,
     )
     if name in SCREEN:

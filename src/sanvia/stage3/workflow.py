@@ -20,7 +20,7 @@ from .analysis import catalog, compare, comparison, historical_p0_delta, records
 from .annotations import annotations
 from .backbones import timm
 from .checkpointing import Journal, completed
-from .config import FULL, MODES, R1, ROOT, SCREEN, SHORT, digest
+from .config import FULL, MODES, REVISION_LRS, ROOT, SCREEN, SHORT, digest, full_reference
 from .dataset import Pairs, build, loader
 from .engine import Engine, amp_type
 from .integrity import reviewed
@@ -46,8 +46,8 @@ def validate_mode(mode, experiments, seed, approved, backup, private_ok, confirm
         require(all((n in SCREEN) == (mode == "SCREEN") for n in experiments), "Use SCREEN for heads and TRAIN for full fits")
         if mode == "CONFIRM":
             require(
-                confirm and final in FULL[1:] and seed in (123, 2026) and set(experiments) <= {"P0", final},
-                "Confirmation requires P0 or selected candidate and one additional seed",
+                confirm and final in FULL[1:] and seed in (123, 2026) and set(experiments) <= {full_reference(final), final},
+                "Confirmation requires the matched control or selected candidate and one additional seed",
             )
         else:
             require(seed == 42, "Only confirmation may use additional seeds")
@@ -116,15 +116,18 @@ class Workflow:
             dest = self.output / "comparisons" / self.protocol
             dest.mkdir(exist_ok=True, parents=True)
             df.to_csv(dest / "comparison.csv", index=False)
-            if (R1, 42) in self.runs and ("P0", 42) not in self.runs:
+            for name in REVISION_LRS:
+                ref = full_reference(name)
+                if (name, 42) not in self.runs or (ref, 42) in self.runs:
+                    continue
                 # The user retained aggregate results only. A historical baseline
                 # must never enter the current protocol's promotion decisions.
                 try:
-                    summary = historical_p0_delta(self.output, self.runs[R1, 42])
+                    summary = historical_p0_delta(self.output, self.runs[name, 42])
                 except (KeyError, ValueError, OSError) as exc:
-                    print("Archived P0 comparison unavailable", exc)
+                    print(f"Archived {ref} comparison unavailable", exc)
                 else:
-                    save_json(summary, dest / "P0-R1_vs_archived_P0.json")
+                    save_json(summary, dest / f"{name}_vs_archived_{ref}.json")
                     show(summary)
         return df
 
@@ -228,12 +231,12 @@ class Workflow:
             require(decision["decision"] == "PROMOTE" or (decision["decision"] == "REVIEW" and reason.strip()), str(decision))
 
         if c["seed"] != 42:
-            passed(final, "P0")
+            passed(final, full_reference(final))
             require(
                 all(self.runs[n, 42]["config"][key] == c[key] for key in c if key != "seed"), "Confirmation configuration changed"
             )
             prior = {k for k, s in self.runs if s != 42}
-            require(prior <= {"P0", final}, "Only one final candidate allowed")
+            require(prior <= {full_reference(final), final}, "Only one final candidate allowed")
         if n in SHORT:
             arm = c["encoder"]
             require(

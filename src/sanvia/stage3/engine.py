@@ -10,7 +10,7 @@ from tqdm.auto import tqdm
 
 from sanvia.stage2.stage1_artifacts import require
 
-from .config import R1
+from .config import R1, R2
 from .evaluation import TASKS, evaluate
 from .localization import localization, stratified
 from .losses import denominators, effective_weights, loss
@@ -18,13 +18,13 @@ from .losses import denominators, effective_weights, loss
 
 def phase(model, c, epoch):
     stage = 0 if c["screen"] or epoch <= 2 else 1 if epoch <= 5 else 2
-    # Keep the phase ID and optimizer schedule shared with P0. Four F0
+    # Keep the phase boundaries shared with P0. Four F0
     # stages start at body[0], including the stem and all downsamplers.
-    full = stage == 2 and c["name"] == R1
+    full = stage == 2 and c["name"] in (R1, R2)
     for net in model.encoders:
         net.set_phase(len(net.depths) if full else stage)
         if full:
-            require(all(p.requires_grad for p in net.parameters()), "P0-R1 encoder is partially frozen")
+            require(all(p.requires_grad for p in net.parameters()), f"{c['name']} encoder is partially frozen")
     model.train()
     total = sum(p.numel() for p in model.parameters())
     active = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -63,10 +63,14 @@ def optimizer(model, c, steps):
         groups.append(dict(params=list(model.encoders.parameters()), lr=c["encoder_lr"], name="encoders"))
     opt = torch.optim.AdamW(groups, weight_decay=c["decay"])
 
+    # Keep a one-epoch warm-up and decouple the decay horizon from the fit budget.
+    horizon = c.get("cosine_horizon", c["epochs"])
+    decay_steps = max(1, steps * (horizon - 1))
+
     def factor(step):
         if step < steps:
             return (step + 1) / steps
-        return 0.01 + 0.99 * (1 + math.cos(math.pi * (step - steps) / max(1, steps * (c["epochs"] - 1)))) / 2
+        return 0.01 + 0.99 * (1 + math.cos(math.pi * (step - steps) / decay_steps)) / 2
 
     return opt, torch.optim.lr_scheduler.LambdaLR(opt, factor)
 
